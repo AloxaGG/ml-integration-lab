@@ -13,16 +13,21 @@ MODELS_DIR = PROJECT_ROOT / "models"
 MODEL_PATH = MODELS_DIR / "model.pkl"
 SAMPLE_PATH = PROJECT_ROOT / "data_sample" / "sample.csv"
 
-# Каталог текстовых файлов уведомлений (практика 10). Значение по умолчанию —
-# var/notifications/ в корне проекта; переопределяется переменной окружения
-# NOTIFICATIONS_DIR (например, в контейнере или в тестах).
-DEFAULT_NOTIFICATIONS_DIR = PROJECT_ROOT / "var" / "notifications"
+# Сервис уведомлений (практика 11) — отдельный HTTP-сервис. Адрес и timeout
+# задаются переменными окружения NOTIFICATION_URL и NOTIFICATION_TIMEOUT;
+# значения по умолчанию подходят для локального запуска двух процессов.
+DEFAULT_NOTIFICATION_URL = "http://127.0.0.1:8021"
+DEFAULT_NOTIFICATION_TIMEOUT = 2.0
 
 
-def notifications_dir() -> Path:
-    """Каталог уведомлений: NOTIFICATIONS_DIR из окружения или значение по умолчанию."""
-    env_value = os.getenv("NOTIFICATIONS_DIR")
-    return Path(env_value) if env_value else DEFAULT_NOTIFICATIONS_DIR
+def notification_url() -> str:
+    """Базовый адрес сервиса уведомлений."""
+    return os.getenv("NOTIFICATION_URL") or DEFAULT_NOTIFICATION_URL
+
+
+def notification_timeout() -> float:
+    """Timeout HTTP-вызова сервиса уведомлений в секундах."""
+    return float(os.getenv("NOTIFICATION_TIMEOUT") or DEFAULT_NOTIFICATION_TIMEOUT)
 
 # Признаки входного объекта: порядок столбцов задает интерфейс компонента
 # и совпадает с порядком признаков в наборе Iris.
