@@ -48,7 +48,8 @@ class PredictResponse(BaseModel):
                 {
                     "class_id": 0,
                     "class_name": "setosa",
-                    "notification_id": "3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7",
+                    "notification_id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+                    "notification_status": "created",
                 }
             ]
         }
@@ -57,7 +58,10 @@ class PredictResponse(BaseModel):
     class_id: int = Field(description="номер класса Iris: 0, 1 или 2")
     class_name: str = Field(description="имя класса: setosa, versicolor, virginica")
     notification_id: str = Field(
-        description="идентификатор созданного уведомления о результате"
+        description="message_id уведомления, переданного сервису уведомлений"
+    )
+    notification_status: str = Field(
+        description="ответ сервиса уведомлений: created или duplicate"
     )
 
 
@@ -118,3 +122,23 @@ class ErrorResponse(BaseModel):
     """Тело ответа при ошибке."""
 
     detail: str
+
+
+class IntegrationErrorResponse(BaseModel):
+    """Ответ 502: сбой соседнего сервиса, а не ошибка входных данных."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "detail": "Интеграционная ошибка: сервис уведомлений недоступен",
+                    "error_type": "integration",
+                    "reason": "notification_service_unavailable",
+                }
+            ]
+        }
+    )
+
+    detail: str = Field(description="сообщение для пользователя")
+    error_type: str = Field(description="класс ошибки: integration")
+    reason: str = Field(description="машиночитаемый код причины")
