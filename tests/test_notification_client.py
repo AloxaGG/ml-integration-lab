@@ -123,7 +123,7 @@ def test_predict_sends_notification_over_http(client, notification_service):
     assert len(notification_service.requests) == 1
     sent = notification_service.requests[0]["json"]
     assert sent["message_id"] == body["notification_id"]
-    assert uuid.UUID(sent["message_id"]).version == 4
+    assert uuid.UUID(sent["message_id"]).version == 5  # uuid5 от X-Request-ID (практика 12)
     assert "класс 0 (setosa)" in sent["text"]
 
 
