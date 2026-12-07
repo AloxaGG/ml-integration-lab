@@ -29,6 +29,14 @@ def notification_timeout() -> float:
     """Timeout HTTP-вызова сервиса уведомлений в секундах."""
     return float(os.getenv("NOTIFICATION_TIMEOUT") or DEFAULT_NOTIFICATION_TIMEOUT)
 
+
+# Уровень JSON-журнала сервиса (практика 12): DEBUG, INFO, WARNING, ERROR.
+SERVICE_NAME = "prediction-service"
+
+
+def log_level() -> str:
+    return os.getenv("LOG_LEVEL") or "INFO"
+
 # Признаки входного объекта: порядок столбцов задает интерфейс компонента
 # и совпадает с порядком признаков в наборе Iris.
 FEATURE_COLUMNS = (

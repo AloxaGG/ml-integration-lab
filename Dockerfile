@@ -23,4 +23,5 @@ COPY models ./models
 # Документирует порт приложения; публикацию на хост задает -p при docker run
 EXPOSE 8000
 
-CMD ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+# Журнал пишет само приложение (JSON Lines), поэтому access-лог uvicorn отключён
+CMD ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

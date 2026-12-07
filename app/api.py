@@ -1,7 +1,10 @@
 """FastAPI-приложение: HTTP-интерфейс к сохраненной модели.
 
 Запуск:
-    python -m uvicorn app.api:app --reload
+    python -m uvicorn app.api:app --port 8020 --no-access-log
+
+Журнал пишется в stdout в формате JSON Lines (app/observability.py), поэтому
+стандартный access-лог uvicorn отключается флагом --no-access-log.
 
 Маршруты:
     GET  /         — клиентская страница из static/index.html;
@@ -9,9 +12,11 @@
     GET  /features — профиль признаков: допустимые диапазоны и средние значения;
     POST /predict  — проверка объекта по профилю, предсказание класса Iris
                      и отправка уведомления в сервис уведомлений по HTTP;
+    GET  /metrics  — метрики в формате Prometheus (практика 12);
     GET  /docs, /openapi.json — документация, которую FastAPI строит по схемам.
 """
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -29,8 +34,9 @@ from app.schemas import (
     ValidationErrorResponse,
 )
 from app.notification_client import NotificationServiceError
+from app.observability import Metrics, install_observability, log_event, setup_logging
 from app.prediction.service import predict_and_notify
-from src.config import PROJECT_ROOT
+from src.config import PROJECT_ROOT, SERVICE_NAME, log_level
 from src.feature_profile import (
     describe_violations,
     get_feature_profile,
@@ -79,9 +85,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ML Integration API",
     description=DESCRIPTION,
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
+
+setup_logging(SERVICE_NAME, log_level())
+metrics = Metrics(SERVICE_NAME)
+install_observability(app, metrics)
 
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -94,6 +104,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     Клиент получает читаемое поле `detail` для показа пользователю и
     машиночитаемый список `errors` с подробностями по каждому полю.
     """
+    request.state.reason = "invalid_request"
     errors = exc.errors()
     messages = []
     for error in errors:
@@ -178,7 +189,7 @@ def features() -> dict:
         503: {"model": ErrorResponse, "description": "Модель недоступна"},
     },
 )
-def predict(request: PredictRequest):
+def predict(request: PredictRequest, http_request: Request):
     """Проверяет объект по профилю признаков и предсказывает класс.
 
     Значения за границами профиля отклоняются до обращения к модели: сервис
@@ -186,18 +197,31 @@ def predict(request: PredictRequest):
     """
     violations = validate_feature_ranges(request.model_dump())
     if violations:
+        http_request.state.reason = "feature_out_of_range"
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={"detail": describe_violations(violations), "errors": violations},
         )
 
     try:
-        result = predict_and_notify(request.model_dump())
+        result = predict_and_notify(
+            request.model_dump(), request_id=http_request.state.request_id
+        )
     except ModelNotReady as error:
+        http_request.state.reason = "model_not_ready"
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
         ) from error
     except NotificationServiceError as error:
+        http_request.state.error_type = "integration"
+        http_request.state.reason = error.reason
+        log_event(
+            logging.ERROR,
+            "notification_failed",
+            error_type="integration",
+            reason=error.reason,
+            upstream_status=error.status_code,
+        )
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
             content={
@@ -206,4 +230,10 @@ def predict(request: PredictRequest):
                 "reason": error.reason,
             },
         )
+    log_event(
+        logging.INFO,
+        "prediction_completed",
+        class_id=result["class_id"],
+        notification_status=result["notification_status"],
+    )
     return PredictResponse(**result)
