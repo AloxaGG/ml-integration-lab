@@ -1,0 +1,2 @@
+# Файлы Ansible читаются в Linux-контейнере: окончания строк всегда LF
+deploy/** text eol=lf
