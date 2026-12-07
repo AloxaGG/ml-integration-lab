@@ -15,6 +15,7 @@ on:
       - Dockerfile
       - requirements.txt
       - pytest.ini
+      - deploy/**
       - .github/workflows/ci.yaml
   pull_request:
   workflow_dispatch:
@@ -41,6 +42,20 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+  ansible:
+    name: Проверка playbook
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Тот же управляющий контейнер, что и на учебном компьютере
+      - name: Build Ansible image
+        run: docker build -t ansible-lab:7 deploy/ansible
+
+      - name: Syntax check
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work/deploy/ansible ansible-lab:7             ansible-playbook -i inventory.ini site.yml --syntax-check
 
   build-image:
     name: Сборка образа
