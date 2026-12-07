@@ -31,6 +31,7 @@
 | Предзачётная | профиль признаков `GET /features`, ранняя валидация, страница на `GET /` | [Профиль признаков](#профиль-признаков-и-ранняя-валидация), [Клиентская страница](#клиентская-страница) | [#11](https://github.com/AloxaGG/ml-integration-lab/pull/11) |
 | 10 | модуль уведомлений: файл в `var/notifications/` после успешного предсказания | [Уведомления](#уведомления) | [#12](https://github.com/AloxaGG/ml-integration-lab/pull/12) |
 | 11 | отдельный HTTP-сервис уведомлений ([ml-notification-service](https://github.com/AloxaGG/ml-notification-service)), клиент с timeout, ошибка 502 | [Уведомления](#уведомления) | [#13](https://github.com/AloxaGG/ml-integration-lab/pull/13) |
+| 12 | JSON-журнал, `X-Request-ID` между сервисами, `GET /metrics` | [Наблюдаемость](#наблюдаемость-журналы-и-метрики) | [#14](https://github.com/AloxaGG/ml-integration-lab/pull/14) |
 
 ## Быстрый старт
 
@@ -40,7 +41,7 @@ cd ml-integration-lab
 python -m venv .venv && .venv/Scripts/Activate.ps1   # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-pytest                                   # 62 passed
+pytest                                   # 74 passed
 python src/train.py                      # обучение модели -> models/model.pkl
 python -m uvicorn app.api:app --reload   # сервис на http://127.0.0.1:8000
 ```
@@ -120,6 +121,7 @@ ml-integration-lab/
 │   ├── api.py                         # FastAPI-приложение: /, /health, /features, /predict
 │   ├── schemas.py                     # Pydantic-схемы запроса и ответа
 │   ├── notification_client.py         # HTTP-клиент сервиса уведомлений
+│   ├── observability.py               # X-Request-ID, JSON-журнал, метрики Prometheus
 │   └── prediction/
 │       └── service.py                 # прикладная логика: модель, затем уведомление
 ├── src/
@@ -136,6 +138,7 @@ ml-integration-lab/
     ├── test_model_service.py          # модульные тесты прикладного слоя
     ├── test_api.py                    # тесты HTTP-маршрутов и валидации
     ├── test_notification_client.py    # HTTP-клиент уведомлений и ошибки интеграции
+    ├── test_observability.py          # X-Request-ID, JSON-журнал, /metrics
     └── test_predict.py                # smoke-тесты CLI-сценария
 ```
 
@@ -529,6 +532,66 @@ curl -X POST http://127.0.0.1:8020/predict -H "Content-Type: application/json" \
 `../ml-notification-service` (переменная `NOTIFY_SERVICE_DIR`), а адрес
 задаётся как `http://notify:8001`.
 
+## Наблюдаемость: журналы и метрики
+
+С практики 12 оба сервиса — предсказаний и уведомлений — пишут журнал в
+одинаковом формате и отдают метрики Prometheus. Реализация:
+[`app/observability.py`](app/observability.py) (такой же модуль в
+`ml-notification-service`).
+
+### Контекст запроса
+
+Сервис предсказаний принимает заголовок `X-Request-ID` (если его нет или он
+небезопасен — создаёт UUID4), возвращает его в ответе и передаёт в
+`POST /notifications`. Сервис уведомлений записывает тот же `request_id` в свой
+журнал, поэтому путь одного запроса виден в журналах обоих процессов.
+
+`message_id` уведомления выводится из `request_id` (UUID5): повтор запроса с
+тем же `X-Request-ID` даёт тот же `message_id`, и сервис уведомлений отвечает
+`duplicate` без второго файла.
+
+### JSON Lines
+
+Каждая запись — одна строка JSON в stdout:
+
+```json
+{"timestamp":"2026-12-07T18:24:10.434+00:00","level":"INFO","service":"prediction-service","event":"http_request","request_id":"req-p12-1","method":"POST","path":"/predict","status":200,"duration_ms":6.44}
+```
+
+| Уровень | Когда |
+| --- | --- |
+| `INFO` | завершённый запрос, отправленное уведомление, готовое предсказание |
+| `WARNING` | повторный `message_id` без нового файла (`notification_duplicate`) |
+| `ERROR` | неуспешная операция; `error_type`: `user` (4xx: неверный ввод, конфликт), `integration` (сбой соседнего сервиса), `system` (нет модели, отказ хранилища), `program` (необработанное исключение) |
+
+В `reason` пишется короткий код (`feature_out_of_range`,
+`notification_service_unavailable`, …), а не пользовательский ввод, токены или
+текст уведомления. Уровень журнала задаётся `LOG_LEVEL`. Стандартный
+access-лог uvicorn отключается флагом `--no-access-log`.
+
+### Метрики (`GET /metrics`)
+
+| Метрика | Сервис | Метки |
+| --- | --- | --- |
+| `api_http_requests_total` | оба | `service`, `route`, `method`, `status_class` |
+| `api_http_request_duration_seconds` (гистограмма) | оба | `service`, `route`, `method` |
+| `notification_requests_total` | уведомления | `outcome`: created, duplicate, conflict, error |
+| `notification_files_created_total` | уведомления | — |
+
+`route` — шаблон маршрута (`/predict`), а не фактический путь; запросы на
+несуществующие пути попадают в `route="unmatched"`. `request_id`,
+`message_id`, текст и другие уникальные значения в метки не попадают: каждое
+уникальное значение метки создаёт новый временной ряд.
+
+Формат — Prometheus text exposition (`prometheus-client`). Локально сервисы
+запускаются на `127.0.0.1`, поэтому `/metrics` доступен только с этого
+компьютера:
+
+```bash
+python -m uvicorn app.api:app --host 127.0.0.1 --port 8020 --no-access-log
+curl -s http://127.0.0.1:8020/metrics | grep api_http_requests_total
+```
+
 ## Тестирование
 
 ```bash
@@ -538,7 +601,7 @@ pytest
 Ожидаемый результат:
 
 ```text
-62 passed
+74 passed
 ```
 
 Проверки разделены по уровням — так понятно, на каком слое возникла ошибка:
@@ -553,6 +616,7 @@ pytest
 | Интеграционный | `tests/test_model_service.py`, `tests/test_api.py` | сервис предсказывает тем же артефактом, что сохранён на диске; при отсутствии артефакта `/health` возвращает `model_ready=false`, а `/predict` — **503** |
 | Профиль и страница | `tests/test_api.py` | `GET /features` отдаёт профиль всех признаков; объект на границе принимается; значение вне диапазона → 422 с именем признака, значением и границами; отклонённый запрос не доходит до модели; `GET /` отдаёт HTML |
 | Интеграция с уведомлениями | `tests/test_notification_client.py` | контракт `POST /notifications`, явный timeout; отказ соединения (в т.ч. реальный закрытый порт), timeout, 409 и 5xx → коды причин; `/predict` отвечает 502 с `error_type=integration`; при 422 и 503 сервис уведомлений не вызывается |
+| Наблюдаемость | `tests/test_observability.py` | `X-Request-ID` возвращается и передаётся сервису уведомлений; повтор с тем же ID → `duplicate` и WARNING; JSON-поля журнала; ERROR с `error_type`; `/metrics` в формате Prometheus, рост счётчиков, отсутствие уникальных значений в метках |
 | Контракт | `tests/test_api.py` | `/openapi.json` содержит маршруты и поля `PredictRequest`; `/docs` открывается |
 
 `TestClient` поднимает приложение внутри процесса pytest, поэтому отдельный
@@ -895,7 +959,7 @@ python scripts/export_openapi.py --output site/api/openapi.json
 
 Зависимости зафиксированы по версиям в `requirements.txt`:
 `scikit-learn`, `joblib`, `pandas` — модель; `fastapi`, `uvicorn`, `pydantic` —
-API-сервис; `pytest`, `httpx` — тесты. Точные версии указаны в
+API-сервис; `prometheus-client` — метрики; `pytest`, `httpx` — тесты и HTTP-клиент уведомлений. Точные версии указаны в
 `requirements.txt`.
 Проект проверен на Python 3.13.
 
