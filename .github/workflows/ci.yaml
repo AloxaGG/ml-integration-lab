@@ -99,7 +99,9 @@ jobs:
           curl -fs http://localhost:8080/features
           curl -fs -o /dev/null http://localhost:8080/
 
-          # 1) сервиса уведомлений нет — интеграционная ошибка 502, а не 422
+          # 1) сервиса уведомлений нет — процесс жив, но не готов; /predict — 502, а не 422
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ready)" = "503"
           code=$(curl -s -o predict.json -w '%{http_code}' -X POST http://localhost:8080/predict \
             -H "Content-Type: application/json" --data-raw "$BODY")
           cat predict.json; echo
@@ -112,6 +114,7 @@ jobs:
             docker exec notify python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" && break
             sleep 2
           done
+          curl -fs http://localhost:8080/ready
           curl -fs -X POST http://localhost:8080/predict \
             -H "Content-Type: application/json" --data-raw "$BODY" | tee predict.json
           grep -q '"notification_status":"created"' predict.json

@@ -8,7 +8,8 @@
 
 Маршруты:
     GET  /         — клиентская страница из static/index.html;
-    GET  /health   — состояние сервиса и готовность модели;
+    GET  /health   — процесс жив (соседние сервисы не проверяет);
+    GET  /ready    — модель загружена и сервис уведомлений готов (практика 13);
     GET  /features — профиль признаков: допустимые диапазоны и средние значения;
     POST /predict  — проверка объекта по профилю, предсказание класса Iris
                      и отправка уведомления в сервис уведомлений по HTTP;
@@ -29,12 +30,14 @@ from app.schemas import (
     FeatureLimits,
     HealthResponse,
     IntegrationErrorResponse,
+    ReadyResponse,
     PredictRequest,
     PredictResponse,
     ValidationErrorResponse,
 )
 from app.notification_client import NotificationServiceError
 from app.observability import Metrics, install_observability, log_event, setup_logging
+from app.prediction import service as prediction_service
 from app.prediction.service import predict_and_notify
 from src.config import PROJECT_ROOT, SERVICE_NAME, log_level
 from src.feature_profile import (
@@ -85,7 +88,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ML Integration API",
     description=DESCRIPTION,
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 
@@ -153,8 +156,54 @@ def index() -> FileResponse:
     tags=["service"],
 )
 def health() -> HealthResponse:
-    """Возвращает состояние сервиса и признак готовности модели."""
+    """Процесс жив и отвечает. Всегда 200, пока приложение работает.
+
+    Не обращается к сервису уведомлений: его недоступность ухудшает
+    готовность (/ready), но не делает процесс «мёртвым» — перезапуск
+    сервиса предсказаний её бы не исправил.
+    """
     return HealthResponse(status="ok", model_ready=service.is_ready())
+
+
+@app.get(
+    "/ready",
+    response_model=ReadyResponse,
+    summary="Готовность к обслуживанию POST /predict",
+    tags=["service"],
+    responses={503: {"model": ReadyResponse, "description": "Обязательная зависимость недоступна"}},
+)
+def ready(http_request: Request):
+    """Проверяет обязательные зависимости POST /predict без побочных эффектов.
+
+    - модель: артефакт загружен или доступен на диске;
+    - сервис уведомлений: GET /ready с явным коротким timeout
+      (NOTIFICATION_READY_TIMEOUT), сообщение при этом не отправляется.
+
+    При отказе — 503 с коротким кодом причины; подробности только в журнале.
+    """
+    checks = {"model": "ok" if service.is_ready() else "model_not_ready"}
+    try:
+        prediction_service.get_notification_client().check_ready()
+        checks["notification_service"] = "ok"
+    except NotificationServiceError as error:
+        checks["notification_service"] = error.reason
+        log_event(
+            logging.WARNING,
+            "readiness_failed",
+            reason=error.reason,
+            upstream_status=error.status_code,
+            upstream_reason=error.upstream_reason,
+        )
+
+    failed = [value for value in checks.values() if value != "ok"]
+    if failed:
+        http_request.state.error_type = "system" if checks["model"] != "ok" else "integration"
+        http_request.state.reason = failed[0]
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "not_ready", "reason": failed[0], "checks": checks},
+        )
+    return ReadyResponse(status="ready", checks=checks)
 
 
 @app.get(
@@ -221,6 +270,7 @@ def predict(request: PredictRequest, http_request: Request):
             error_type="integration",
             reason=error.reason,
             upstream_status=error.status_code,
+            upstream_reason=error.upstream_reason,
         )
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,

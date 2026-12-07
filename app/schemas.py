@@ -118,6 +118,27 @@ class HealthResponse(BaseModel):
     model_ready: bool = Field(description="артефакт модели загружен, /predict доступен")
 
 
+class ReadyResponse(BaseModel):
+    """Готовность обслуживать POST /predict."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"status": "ready", "checks": {"model": "ok", "notification_service": "ok"}},
+                {
+                    "status": "not_ready",
+                    "reason": "notification_service_not_ready",
+                    "checks": {"model": "ok", "notification_service": "notification_service_not_ready"},
+                },
+            ]
+        }
+    )
+
+    status: str = Field(description="ready или not_ready")
+    reason: str | None = Field(default=None, description="код первой причины неготовности")
+    checks: dict[str, str] = Field(description="результат каждой проверки: ok или код причины")
+
+
 class ErrorResponse(BaseModel):
     """Тело ответа при ошибке."""
 

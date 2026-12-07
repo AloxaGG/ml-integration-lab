@@ -32,6 +32,7 @@
 | 10 | модуль уведомлений: файл в `var/notifications/` после успешного предсказания | [Уведомления](#уведомления) | [#12](https://github.com/AloxaGG/ml-integration-lab/pull/12) |
 | 11 | отдельный HTTP-сервис уведомлений ([ml-notification-service](https://github.com/AloxaGG/ml-notification-service)), клиент с timeout, ошибка 502 | [Уведомления](#уведомления) | [#13](https://github.com/AloxaGG/ml-integration-lab/pull/13) |
 | 12 | JSON-журнал, `X-Request-ID` между сервисами, `GET /metrics` | [Наблюдаемость](#наблюдаемость-журналы-и-метрики) | [#14](https://github.com/AloxaGG/ml-integration-lab/pull/14) |
+| 13 | `GET /ready`, учебный отказ хранилища, диагностика по health, журналам и метрикам | [Контроль состояния](#контроль-состояния-health-и-readiness) | [#15](https://github.com/AloxaGG/ml-integration-lab/pull/15) |
 
 ## Быстрый старт
 
@@ -41,7 +42,7 @@ cd ml-integration-lab
 python -m venv .venv && .venv/Scripts/Activate.ps1   # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-pytest                                   # 74 passed
+pytest                                   # 89 passed
 python src/train.py                      # обучение модели -> models/model.pkl
 python -m uvicorn app.api:app --reload   # сервис на http://127.0.0.1:8000
 ```
@@ -139,6 +140,7 @@ ml-integration-lab/
     ├── test_api.py                    # тесты HTTP-маршрутов и валидации
     ├── test_notification_client.py    # HTTP-клиент уведомлений и ошибки интеграции
     ├── test_observability.py          # X-Request-ID, JSON-журнал, /metrics
+    ├── test_readiness.py              # /health, /ready, отказ сервиса уведомлений
     └── test_predict.py                # smoke-тесты CLI-сценария
 ```
 
@@ -592,6 +594,52 @@ python -m uvicorn app.api:app --host 127.0.0.1 --port 8020 --no-access-log
 curl -s http://127.0.0.1:8020/metrics | grep api_http_requests_total
 ```
 
+## Контроль состояния: health и readiness
+
+| Endpoint | Вопрос | Поведение |
+| --- | --- | --- |
+| `GET /health` | запущен ли процесс и отвечает ли приложение? | всегда 200, пока процесс жив; соседние сервисы не вызывает, файлов не создаёт |
+| `GET /ready` | можно ли сейчас обслужить `POST /predict`? | 200, если модель загружена и `GET /ready` сервиса уведомлений вернул 200; иначе 503 с кодом причины |
+
+```json
+{"status":"not_ready","reason":"notification_service_not_ready","checks":{"model":"ok","notification_service":"notification_service_not_ready"}}
+```
+
+- Недоступность сервиса уведомлений ухудшает **readiness**, но не **health**:
+  перезапуск живого процесса предсказаний ничего бы не исправил.
+- Проверка соседа — `GET /ready` с явным timeout `NOTIFICATION_READY_TIMEOUT`
+  (1 с), сообщение при этом не отправляется.
+- В теле 503 только короткие коды (`model_not_ready`,
+  `notification_service_unavailable`, `notification_service_not_ready`,
+  `notification_timeout`); адреса, пути и stack trace остаются в журнале
+  (событие `readiness_failed` с `upstream_status` и `upstream_reason`).
+
+### Учебный отказ и диагностика
+
+Сервис уведомлений поддерживает `NOTIFICATION_STORAGE_MODE=unavailable`: процесс
+работает (`/health` 200), но хранилище считается недоступным — `/ready` и
+`POST /notifications` отвечают 503 `storage_unavailable`, файлы не пишутся.
+
+```bash
+# перезапуск сервиса уведомлений в режиме отказа (PowerShell: $env:NOTIFICATION_STORAGE_MODE="unavailable")
+NOTIFICATION_STORAGE_MODE=unavailable python -m uvicorn app.main:app --host 127.0.0.1 --port 8021 --no-access-log
+curl -i http://127.0.0.1:8020/health   # 200 — процесс жив
+curl -i http://127.0.0.1:8020/ready    # 503 notification_service_not_ready
+curl -X POST http://127.0.0.1:8020/predict -H "X-Request-ID: fail-1" ...   # 502
+```
+
+Диагностика по трём источникам:
+
+| Источник | Что видно |
+| --- | --- |
+| health / readiness | оба процесса живы; сервис уведомлений не готов (`storage_unavailable`), поэтому не готов и сервис предсказаний |
+| журналы по `request_id` | у предсказаний — `notification_failed` (ERROR, `error_type=integration`, `upstream_status=503`, `upstream_reason=storage_unavailable`); у уведомлений — `notification_failed` (ERROR, `error_type=system`) |
+| метрики | растут `notification_requests_total{outcome="error"}` и `status_class="5xx"` у обоих сервисов; `notification_files_created_total` не меняется |
+
+Повтор запроса не помогает: причина — состояние хранилища, а не случайный
+сбой сети. Нужно восстановить хранилище (вернуть режим `normal`), после чего
+тот же запрос проходит.
+
 ## Тестирование
 
 ```bash
@@ -601,7 +649,7 @@ pytest
 Ожидаемый результат:
 
 ```text
-74 passed
+89 passed
 ```
 
 Проверки разделены по уровням — так понятно, на каком слое возникла ошибка:
@@ -617,6 +665,7 @@ pytest
 | Профиль и страница | `tests/test_api.py` | `GET /features` отдаёт профиль всех признаков; объект на границе принимается; значение вне диапазона → 422 с именем признака, значением и границами; отклонённый запрос не доходит до модели; `GET /` отдаёт HTML |
 | Интеграция с уведомлениями | `tests/test_notification_client.py` | контракт `POST /notifications`, явный timeout; отказ соединения (в т.ч. реальный закрытый порт), timeout, 409 и 5xx → коды причин; `/predict` отвечает 502 с `error_type=integration`; при 422 и 503 сервис уведомлений не вызывается |
 | Наблюдаемость | `tests/test_observability.py` | `X-Request-ID` возвращается и передаётся сервису уведомлений; повтор с тем же ID → `duplicate` и WARNING; JSON-поля журнала; ERROR с `error_type`; `/metrics` в формате Prometheus, рост счётчиков, отсутствие уникальных значений в метках |
+| Health и readiness | `tests/test_readiness.py` | `/health` 200 при любом состоянии соседа; `/ready` 200/503 с кодом причины и без внутренних подробностей; явный timeout проверки; readiness не отправляет сообщений; отказ хранилища → 502, ERROR в журнале с тем же `request_id`, рост 5xx; повтор не исправляет отказ |
 | Контракт | `tests/test_api.py` | `/openapi.json` содержит маршруты и поля `PredictRequest`; `/docs` открывается |
 
 `TestClient` поднимает приложение внутри процесса pytest, поэтому отдельный
@@ -947,6 +996,7 @@ python scripts/export_openapi.py --output site/api/openapi.json
 | `SAMPLE_PATH` | `data_sample/sample.csv` | входные данные по умолчанию |
 | `DEFAULT_NOTIFICATION_URL` | `http://127.0.0.1:8021` | адрес сервиса уведомлений (переопределяется `NOTIFICATION_URL`) |
 | `DEFAULT_NOTIFICATION_TIMEOUT` | `2.0` | timeout вызова сервиса уведомлений, с (`NOTIFICATION_TIMEOUT`) |
+| `DEFAULT_NOTIFICATION_READY_TIMEOUT` | `1.0` | timeout проверки `GET /ready` сервиса уведомлений, с (`NOTIFICATION_READY_TIMEOUT`) |
 | `FEATURE_COLUMNS` | 4 столбца Iris | интерфейс входных данных |
 | `OUTPUT_FORMATS` | `("text", "json")` | допустимые форматы вывода `predict.py` |
 | `DEFAULT_OUTPUT_FORMAT` | `"text"` | формат вывода по умолчанию |
