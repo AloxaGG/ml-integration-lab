@@ -1,6 +1,25 @@
-# Учебный интеграционный стенд: API-сервис и клиент в общей сети.
+# Учебный интеграционный стенд: API-сервис, сервис уведомлений и клиент
+# в общей сети.
+# Сервис уведомлений собирается из отдельного репозитория
+# (https://github.com/AloxaGG/ml-notification-service), который ожидается
+# рядом: ../ml-notification-service (путь меняется переменной NOTIFY_SERVICE_DIR).
 # Запуск: docker compose up --build -d
 services:
+  notify:
+    build:
+      context: ${NOTIFY_SERVICE_DIR:-../ml-notification-service}
+    image: ml-notify:practice11
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      # сообщения и реестр обработанных message_id переживают пересоздание
+      - notify_data:/app/var
+    networks:
+      - app_net
+
   api:
     build:
       context: .
@@ -12,6 +31,12 @@ services:
       - "${API_HOST_PORT:-8080}:8000"
     environment:
       MODEL_PATH: /app/models/model.pkl
+      # notify — DNS-имя сервиса уведомлений внутри сети Compose
+      NOTIFICATION_URL: http://notify:8001
+      NOTIFICATION_TIMEOUT: "2"
+    depends_on:
+      notify:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
@@ -43,3 +68,6 @@ services:
 networks:
   app_net:
     driver: bridge
+
+volumes:
+  notify_data:
