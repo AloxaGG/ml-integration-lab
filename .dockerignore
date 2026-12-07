@@ -36,3 +36,6 @@ tests
 notebooks
 pytest.ini
 README.md
+
+# Локальные файлы уведомлений не попадают в образ
+var
