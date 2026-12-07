@@ -34,6 +34,7 @@
 | 12 | JSON-журнал, `X-Request-ID` между сервисами, `GET /metrics` | [Наблюдаемость](#наблюдаемость-журналы-и-метрики) | [#14](https://github.com/AloxaGG/ml-integration-lab/pull/14) |
 | 13 | `GET /ready`, учебный отказ хранилища, диагностика по health, журналам и метрикам | [Контроль состояния](#контроль-состояния-health-и-readiness) | [#15](https://github.com/AloxaGG/ml-integration-lab/pull/15) |
 | 14 | Ansible-playbook: сеть, том и два контейнера `ri-*-p14` из управляющего контейнера | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#16](https://github.com/AloxaGG/ml-integration-lab/pull/16) |
+| 15 | роли `runtime`/`notify`/`predict`, `group_vars`, Jinja2-шаблон `notify.env` через `env_file`, среда `ri-*-p15` | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#17](https://github.com/AloxaGG/ml-integration-lab/pull/17) |
 
 ## Быстрый старт
 
@@ -650,48 +651,80 @@ Windows — он работает во временном контейнере `
 
 ```text
 PowerShell → docker run ansible-lab:7 → /var/run/docker.sock → Docker API
-           → сеть ri-p14 → ri-notify-p14 (том ri-notify-data-p14 → /app/var)
-                         → ri-predict-p14 (NOTIFICATION_URL=http://ri-notify-p14:8001)
+  group_vars/local.yml + notify.env.j2 → generated/notify.env (env_file)
+           → сеть ri-p15 → ri-notify-p15  (том ri-notify-data-p15 → /app/var)
+                         → ri-predict-p15 (NOTIFICATION_URL=http://ri-notify-p15:8001)
 ```
 
-| Файл | Назначение |
-| --- | --- |
-| `deploy/ansible/Dockerfile` | образ управляющего контейнера: ansible-core 2.20.11, requests, community.docker |
-| `deploy/ansible/inventory.ini` | единственный узел `localhost` с `ansible_connection=local` |
-| `deploy/ansible/site.yml` | сеть, том и контейнеры; имена с суффиксом `p14`, порты 18180/18181 |
+```text
+deploy/ansible/
+  Dockerfile                          образ ansible-lab:7 (ansible-core 2.20.11, community.docker)
+  inventory.ini                       только localhost, ansible_connection=local
+  site.yml                            роли runtime → notify → predict
+  group_vars/local.yml                имена, образы, порты, data_dir, log_level
+  generated/                          результат шаблона (в .gitignore)
+  roles/runtime/tasks/main.yml        сеть (appends: true) и том
+  roles/notify/tasks/main.yml         каталог generated, шаблон, контейнер с env_file
+  roles/notify/templates/notify.env.j2
+  roles/predict/tasks/main.yml        контейнер предсказаний
+```
 
-Порты 18180 (предсказания) и 18181 (уведомления) выбраны вместо 18080/18081,
-потому что 18080 на учебном компьютере занят. В том подключается `/app/var` —
-`DATA_DIR` сервиса уведомлений, где лежат и `messages/`, и `processed_ids.json`.
+Задачи ролей ссылаются только на переменные из `group_vars/local.yml`: чтобы
+развернуть другую копию, достаточно поменять этот файл. Шаблон формирует
+`MESSAGE_DIR`, `PROCESSED_IDS_PATH` и `LOG_LEVEL` — те же имена, что читает
+`Settings.from_env()` сервиса уведомлений; оба пути лежат внутри `data_dir`
+(`/app/var`), подключённого к тому.
+
+| Среда | Практика | Порты (предсказания / уведомления) | Сеть и том |
+| --- | --- | --- | --- |
+| `ri-*-p14` | 14, один playbook | 18180 / 18181 | `ri-p14`, `ri-notify-data-p14` |
+| `ri-*-p15` | 15, роли | 28080 / 28081 | `ri-p15`, `ri-notify-data-p15` |
+
+Порты 18080/18081 из методички заменены на 18180/18181: 18080 на учебном
+компьютере занят. Среда p14 остаётся работать независимо; текущий playbook
+описывает p15.
 
 ```powershell
-docker build -t ri-predict:p14 .
-docker build -t ri-notify:p14 ../ml-notification-service
+docker build -t ri-predict:p15 .
+docker build -t ri-notify:p15 ../ml-notification-service
 docker build -t ansible-lab:7 deploy/ansible
 
 docker run --rm -v "${PWD}:/work" -v /var/run/docker.sock:/var/run/docker.sock -w /work/deploy/ansible ansible-lab:7 ansible-playbook -i inventory.ini site.yml --syntax-check
 docker run --rm -v "${PWD}:/work" -v /var/run/docker.sock:/var/run/docker.sock -w /work/deploy/ansible ansible-lab:7 ansible-playbook -i inventory.ini site.yml
 # повторный запуск: PLAY RECAP ... changed=0 failed=0
 
-curl http://localhost:18180/ready
-curl http://localhost:18181/ready
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' ri-notify-p15
+curl http://localhost:28080/ready
+curl http://localhost:28081/ready
 ```
 
 В Git Bash перед этими командами нужен `export MSYS_NO_PATHCONV=1`, иначе
 пути `/work` и `/var/run/docker.sock` будут переписаны в пути Windows.
 
-Повторный запуск ничего не меняет: модули community.docker сравнивают
-описанное состояние с фактическим, а в playbook нет `recreate`/`restart`.
-`appends: true` у сети не отключает уже подключённые контейнеры. Корректность
-playbook (имена, порты, путь тома, отсутствие принудительного пересоздания)
-проверяет `tests/test_deploy_ansible.py`, синтаксис — задание CI.
+**Идемпотентность.** Модули community.docker сравнивают описанное состояние с
+фактическим, в задачах нет `recreate`/`restart`, `appends: true` у сети не
+отключает подключённые контейнеры. Шаблон перезаписывается только при
+изменении содержимого.
 
-Удаление учебной среды:
+**Изменение конфигурации.** Смена `log_level: INFO` → `DEBUG` меняет
+`generated/notify.env`; модуль читает `env_file`, видит новое значение
+`LOG_LEVEL` и пересоздаёт только контейнер уведомлений (`changed=2`: шаблон и
+контейнер). Том остаётся, поэтому файлы сообщений и `processed_ids.json`
+сохраняются, а повтор с прежним `message_id` возвращает `duplicate`. При DEBUG
+сервис уведомлений пишет при запуске событие `settings_loaded` с фактическими
+путями — так видно, что файл настроек дошёл до процесса. Запуск с
+`--diff` показывает изменение и в файле, и в переменных контейнера.
+
+Корректность playbook (роли, переменные, шаблон, порты, путь тома, отсутствие
+принудительного пересоздания) проверяет `tests/test_deploy_ansible.py`,
+синтаксис — задание CI.
+
+Удаление учебных сред:
 
 ```bash
-docker rm -f ri-predict-p14 ri-notify-p14
-docker network rm ri-p14
-docker volume rm ri-notify-data-p14   # удаляет сохранённые уведомления
+docker rm -f ri-predict-p15 ri-notify-p15 ri-predict-p14 ri-notify-p14
+docker network rm ri-p15 ri-p14
+docker volume rm ri-notify-data-p15 ri-notify-data-p14   # удаляет сохранённые уведомления
 ```
 
 ## Тестирование

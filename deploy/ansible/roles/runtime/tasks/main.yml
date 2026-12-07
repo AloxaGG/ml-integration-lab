@@ -1,0 +1,11 @@
+# Общая инфраструктура: сеть и именованный том.
+- name: Create network
+  community.docker.docker_network:
+    name: "{{ app_network }}"
+    state: present
+    appends: true   # не отключать уже подключённые контейнеры при повторе
+
+- name: Create persistent volume
+  community.docker.docker_volume:
+    name: "{{ data_volume }}"
+    state: present

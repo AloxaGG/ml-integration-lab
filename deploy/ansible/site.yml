@@ -1,58 +1,10 @@
-# Развёртывание учебной копии двух сервисов (практика 14).
-# Все ресурсы получают суффикс p14 и отдельные порты, поэтому не заменяют
-# контейнеры прошлых практик и других приложений на этом компьютере.
-- name: Deploy lab copy of prediction and notification services
+# Развёртывание учебной копии двух сервисов (практика 15).
+# Задачи разделены на роли, параметры среды — в group_vars/local.yml.
+# Среда p14 (практика 14) не затрагивается: у p15 свои имена, порты, сеть и том.
+- name: Deploy configured lab copy
   hosts: local
   gather_facts: false
-
-  vars:
-    app_network: ri-p14
-    data_volume: ri-notify-data-p14
-    notify_container: ri-notify-p14
-    predict_container: ri-predict-p14
-    notify_image: ri-notify:p14
-    predict_image: ri-predict:p14
-    # 18080 на учебном компьютере занят другим приложением, поэтому порты сдвинуты
-    predict_port: 18180
-    notify_port: 18181
-
-  tasks:
-    - name: Create network
-      community.docker.docker_network:
-        name: "{{ app_network }}"
-        state: present
-        appends: true   # не отключать уже подключённые контейнеры при повторе
-
-    - name: Create persistent volume
-      community.docker.docker_volume:
-        name: "{{ data_volume }}"
-        state: present
-
-    # /app/var — DATA_DIR из Dockerfile сервиса уведомлений: в нём лежат
-    # и файлы сообщений (messages/), и реестр processed_ids.json
-    - name: Start notification container
-      community.docker.docker_container:
-        name: "{{ notify_container }}"
-        image: "{{ notify_image }}"
-        state: started
-        restart_policy: unless-stopped
-        networks:
-          - name: "{{ app_network }}"
-        volumes:
-          - "{{ data_volume }}:/app/var"
-        ports:
-          - "{{ notify_port }}:8001"
-
-    - name: Start prediction container
-      community.docker.docker_container:
-        name: "{{ predict_container }}"
-        image: "{{ predict_image }}"
-        state: started
-        restart_policy: unless-stopped
-        networks:
-          - name: "{{ app_network }}"
-        env:
-          # обращение по имени контейнера внутри сети ri-p14, внутренний порт 8001
-          NOTIFICATION_URL: "http://{{ notify_container }}:8001"
-        ports:
-          - "{{ predict_port }}:8000"
+  roles:
+    - runtime   # сеть и том
+    - notify    # файл настроек из шаблона и сервис уведомлений
+    - predict   # сервис предсказаний
