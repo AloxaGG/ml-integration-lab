@@ -23,26 +23,38 @@ class FakeNotificationService:
     Работает через httpx.MockTransport, поэтому настоящий HTTP-клиент
     приложения выполняет запрос целиком, но без сети и второго процесса.
     Режим ``mode`` моделирует отказы: down — соединение не установлено,
-    timeout — нет ответа, error — ответ 500.
+    timeout — нет ответа, error — ответ 500, not_ready — сервис жив, но
+    хранилище недоступно (503 на /ready и /notifications).
     """
 
     def __init__(self):
         self.requests = []
+        self.ready_calls = []
         self.messages = {}
         self.mode = "ok"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if self.mode == "down":
+            raise httpx.ConnectError("connection refused", request=request)
+        if self.mode == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if request.method == "GET" and request.url.path == "/ready":
+            self.ready_calls.append(dict(request.headers))
+            if self.mode == "not_ready":
+                return httpx.Response(503, json={"status": "not_ready", "reason": "storage_unavailable"})
+            return httpx.Response(200, json={"status": "ready"})
+
         body = json.loads(request.content)
         self.requests.append(
             {"method": request.method, "path": request.url.path, "json": body,
              "headers": dict(request.headers)}
         )
-        if self.mode == "down":
-            raise httpx.ConnectError("connection refused", request=request)
-        if self.mode == "timeout":
-            raise httpx.ReadTimeout("timed out", request=request)
         if self.mode == "error":
             return httpx.Response(500, json={"detail": "internal error"})
+        if self.mode == "not_ready":
+            return httpx.Response(
+                503, json={"status": "error", "reason": "storage_unavailable", "detail": "..."}
+            )
 
         message_id = body["message_id"]
         filename = f"{message_id}.txt"
