@@ -13,6 +13,14 @@ from app.api import app
 from src.model_service import service
 
 
+@pytest.fixture(autouse=True)
+def notifications_dir(tmp_path, monkeypatch):
+    """Каждый тест пишет уведомления во временный каталог, а не в var/ проекта."""
+    directory = tmp_path / "notifications"
+    monkeypatch.setenv("NOTIFICATIONS_DIR", str(directory))
+    return directory
+
+
 @pytest.fixture(scope="session")
 def trained_model_path(tmp_path_factory):
     """Обучает модель один раз и возвращает путь к сохраненному артефакту."""
