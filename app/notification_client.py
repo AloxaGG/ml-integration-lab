@@ -17,8 +17,12 @@
 | другой неуспешный ответ (4xx/5xx)     | notification_service_error         |
 """
 
+import functools
+import threading
+
 import httpx
 
+from app.observability import REQUEST_ID_HEADER
 from src.config import notification_timeout, notification_url
 
 
@@ -32,7 +36,13 @@ class NotificationServiceError(Exception):
 
 
 class NotificationClient:
-    """Отправляет сообщения в сервис уведомлений с явным timeout."""
+    """Отправляет сообщения в сервис уведомлений с явным timeout.
+
+    Внутренний ``httpx.Client`` создаётся один раз и переиспользуется:
+    создание клиента дорогое (SSL-контекст, пул соединений), а keep-alive
+    экономит установку TCP-соединения на каждом запросе. ``httpx.Client``
+    потокобезопасен, поэтому один экземпляр обслуживает все запросы.
+    """
 
     def __init__(
         self,
@@ -43,20 +53,36 @@ class NotificationClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._transport = transport
+        self._http: httpx.Client | None = None
+        self._lock = threading.Lock()
 
     def _client(self) -> httpx.Client:
-        return httpx.Client(
-            base_url=self.base_url, timeout=self.timeout, transport=self._transport
-        )
+        if self._http is None:
+            with self._lock:
+                if self._http is None:
+                    self._http = httpx.Client(
+                        base_url=self.base_url, timeout=self.timeout, transport=self._transport
+                    )
+        return self._http
 
-    def send(self, message_id: str, text: str, recipient: str | None = None) -> dict:
-        """Передаёт сообщение и возвращает ответ сервиса (status, filename)."""
+    def send(
+        self,
+        message_id: str,
+        text: str,
+        recipient: str | None = None,
+        request_id: str | None = None,
+    ) -> dict:
+        """Передаёт сообщение и возвращает ответ сервиса (status, filename).
+
+        request_id уходит в заголовке X-Request-ID: по нему записи журналов
+        двух сервисов связываются в один путь запроса.
+        """
         payload = {"message_id": message_id, "text": text}
         if recipient:
             payload["recipient"] = recipient
+        headers = {REQUEST_ID_HEADER: request_id} if request_id else {}
         try:
-            with self._client() as client:
-                response = client.post("/notifications", json=payload)
+            response = self._client().post("/notifications", json=payload, headers=headers)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             # Соединение не установлено. На Windows закрытый порт часто даёт
             # не отказ, а таймаут соединения — для клиента это одно и то же.
@@ -90,4 +116,10 @@ class NotificationClient:
 
 def get_notification_client() -> NotificationClient:
     """Клиент, настроенный по NOTIFICATION_URL и NOTIFICATION_TIMEOUT."""
-    return NotificationClient(notification_url(), notification_timeout())
+    return _client_for(notification_url(), notification_timeout())
+
+
+@functools.lru_cache(maxsize=4)
+def _client_for(base_url: str, timeout: float) -> NotificationClient:
+    """Один клиент на пару (адрес, timeout) на весь процесс."""
+    return NotificationClient(base_url, timeout)
