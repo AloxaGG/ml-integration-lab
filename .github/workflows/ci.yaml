@@ -62,6 +62,17 @@ jobs:
           pip install -r requirements.txt
           python src/train.py
 
+      # Сервис уведомлений живёт в отдельном репозитории: для сквозной
+      # проверки /predict он собирается из своего кода.
+      - name: Checkout notification service
+        uses: actions/checkout@v4
+        with:
+          repository: AloxaGG/ml-notification-service
+          path: notification-service
+
+      - name: Build notification service image
+        run: docker build -t ml-notify:ci notification-service
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Build image
@@ -75,8 +86,11 @@ jobs:
 
       - name: Smoke test the image
         run: |
-          docker run -d --name ml-api-ci -p 8080:8000 \
-            -e MODEL_PATH=/app/models/model.pkl ml-api:${{ github.sha }}
+          BODY='{"sepal_length":5.1,"sepal_width":3.5,"petal_length":1.4,"petal_width":0.2}'
+          docker network create ci-net
+          docker run -d --name ml-api-ci --network ci-net -p 8080:8000 \
+            -e MODEL_PATH=/app/models/model.pkl \
+            -e NOTIFICATION_URL=http://notify:8001 ml-api:${{ github.sha }}
           for i in $(seq 1 20); do
             curl -fs http://localhost:8080/health && break
             sleep 2
@@ -84,7 +98,22 @@ jobs:
           curl -fs http://localhost:8080/health
           curl -fs http://localhost:8080/features
           curl -fs -o /dev/null http://localhost:8080/
+
+          # 1) сервиса уведомлений нет — интеграционная ошибка 502, а не 422
+          code=$(curl -s -o predict.json -w '%{http_code}' -X POST http://localhost:8080/predict \
+            -H "Content-Type: application/json" --data-raw "$BODY")
+          cat predict.json; echo
+          test "$code" = "502"
+          grep -q '"error_type":"integration"' predict.json
+
+          # 2) сервис уведомлений запущен — предсказание и уведомление по HTTP
+          docker run -d --name notify --network ci-net ml-notify:ci
+          for i in $(seq 1 20); do
+            docker exec notify python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" && break
+            sleep 2
+          done
           curl -fs -X POST http://localhost:8080/predict \
-            -H "Content-Type: application/json" \
-            --data-raw '{"sepal_length":5.1,"sepal_width":3.5,"petal_length":1.4,"petal_width":0.2}'
-          docker rm -f ml-api-ci
+            -H "Content-Type: application/json" --data-raw "$BODY" | tee predict.json
+          grep -q '"notification_status":"created"' predict.json
+          docker exec notify ls /app/var/messages
+          docker rm -f ml-api-ci notify

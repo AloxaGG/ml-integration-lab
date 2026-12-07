@@ -8,7 +8,7 @@
     GET  /health   — состояние сервиса и готовность модели;
     GET  /features — профиль признаков: допустимые диапазоны и средние значения;
     POST /predict  — проверка объекта по профилю, предсказание класса Iris
-                     и создание уведомления о результате;
+                     и отправка уведомления в сервис уведомлений по HTTP;
     GET  /docs, /openapi.json — документация, которую FastAPI строит по схемам.
 """
 
@@ -23,11 +23,12 @@ from app.schemas import (
     ErrorResponse,
     FeatureLimits,
     HealthResponse,
+    IntegrationErrorResponse,
     PredictRequest,
     PredictResponse,
     ValidationErrorResponse,
 )
-from app.notifications import NotificationError
+from app.notification_client import NotificationServiceError
 from app.prediction.service import predict_and_notify
 from src.config import PROJECT_ROOT
 from src.feature_profile import (
@@ -51,9 +52,11 @@ DESCRIPTION = """
 набора (`GET /features`): объект за пределами известных диапазонов
 отклоняется с кодом 422 и не доходит до модели.
 
-После успешного предсказания создаётся уведомление — текстовый файл в каталоге
-`NOTIFICATIONS_DIR` (по умолчанию `var/notifications/`). Его идентификатор
-возвращается в поле `notification_id`.
+После успешного предсказания сервис передаёт сообщение отдельному сервису
+уведомлений (`POST /notifications`, адрес — `NOTIFICATION_URL`). Идентификатор
+сообщения возвращается в поле `notification_id`. Если сервис уведомлений
+недоступен, ответ — 502 с кодом причины: это интеграционная ошибка, а не
+ошибка входных данных.
 """
 
 
@@ -168,7 +171,10 @@ def features() -> dict:
             "model": ValidationErrorResponse,
             "description": "Значение вне допустимого диапазона или неверный запрос",
         },
-        500: {"model": ErrorResponse, "description": "Не удалось сохранить уведомление"},
+        502: {
+            "model": IntegrationErrorResponse,
+            "description": "Сервис уведомлений недоступен или отклонил сообщение",
+        },
         503: {"model": ErrorResponse, "description": "Модель недоступна"},
     },
 )
@@ -191,9 +197,13 @@ def predict(request: PredictRequest):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
         ) from error
-    except (NotificationError, OSError) as error:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="предсказание выполнено, но уведомление сохранить не удалось",
-        ) from error
+    except NotificationServiceError as error:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "detail": f"Интеграционная ошибка: {error}",
+                "error_type": "integration",
+                "reason": error.reason,
+            },
+        )
     return PredictResponse(**result)
