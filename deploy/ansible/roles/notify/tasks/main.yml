@@ -1,0 +1,27 @@
+# Файл настроек из шаблона и сервис уведомлений.
+- name: Create directory for generated files
+  ansible.builtin.file:
+    path: "{{ generated_dir }}"
+    state: directory
+
+- name: Render notification settings
+  ansible.builtin.template:
+    src: notify.env.j2
+    dest: "{{ generated_dir }}/notify.env"
+
+# Docker-модуль читает env_file и сравнивает полученные переменные
+# с запущенным контейнером: новое значение в файле пересоздаёт контейнер,
+# неизменный файл — нет. Том при этом сохраняется.
+- name: Start notification container
+  community.docker.docker_container:
+    name: "{{ notify_name }}"
+    image: "{{ notify_image }}"
+    state: started
+    restart_policy: unless-stopped
+    env_file: "{{ generated_dir }}/notify.env"
+    networks:
+      - name: "{{ app_network }}"
+    volumes:
+      - "{{ data_volume }}:{{ data_dir }}"
+    ports:
+      - "{{ notify_host_port }}:{{ notify_port }}"

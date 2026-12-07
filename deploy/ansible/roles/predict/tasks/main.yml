@@ -1,0 +1,13 @@
+# Сервис предсказаний обращается к уведомлениям по имени контейнера в общей сети.
+- name: Start prediction container
+  community.docker.docker_container:
+    name: "{{ predict_name }}"
+    image: "{{ predict_image }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ app_network }}"
+    env:
+      NOTIFICATION_URL: "http://{{ notify_name }}:{{ notify_port }}"
+    ports:
+      - "{{ predict_host_port }}:{{ predict_port }}"

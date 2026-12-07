@@ -47,3 +47,6 @@ site/
 # Файлы уведомлений (практика 10): каталог остается, сами уведомления — локальные
 var/notifications/*
 !var/notifications/.gitkeep
+
+# Результат Jinja2-шаблонов Ansible (практика 15): в Git хранится шаблон
+deploy/ansible/generated/

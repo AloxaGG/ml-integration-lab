@@ -1,0 +1,17 @@
+# Параметры среды p15. Задачи ролей ссылаются только на эти переменные.
+app_network: ri-p15
+data_volume: ri-notify-data-p15
+notify_image: ri-notify:p15
+predict_image: ri-predict:p15
+notify_name: ri-notify-p15
+predict_name: ri-predict-p15
+notify_host_port: 28081
+predict_host_port: 28080
+# внутренние порты из Dockerfile сервисов
+notify_port: 8001
+predict_port: 8000
+# DATA_DIR сервиса уведомлений: в нём и messages/, и processed_ids.json
+data_dir: /app/var
+log_level: INFO
+# каталог результата шаблона внутри управляющего контейнера (в Git не хранится)
+generated_dir: "{{ playbook_dir }}/generated"
