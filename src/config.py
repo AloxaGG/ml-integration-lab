@@ -18,6 +18,9 @@ SAMPLE_PATH = PROJECT_ROOT / "data_sample" / "sample.csv"
 # значения по умолчанию подходят для локального запуска двух процессов.
 DEFAULT_NOTIFICATION_URL = "http://127.0.0.1:8021"
 DEFAULT_NOTIFICATION_TIMEOUT = 2.0
+# Проверка готовности сервиса уведомлений (практика 13) — короче основного
+# вызова: /ready опрашивается часто и не должен зависать.
+DEFAULT_NOTIFICATION_READY_TIMEOUT = 1.0
 
 
 def notification_url() -> str:
@@ -28,6 +31,13 @@ def notification_url() -> str:
 def notification_timeout() -> float:
     """Timeout HTTP-вызова сервиса уведомлений в секундах."""
     return float(os.getenv("NOTIFICATION_TIMEOUT") or DEFAULT_NOTIFICATION_TIMEOUT)
+
+
+def notification_ready_timeout() -> float:
+    """Timeout запроса GET /ready сервиса уведомлений в секундах."""
+    return float(
+        os.getenv("NOTIFICATION_READY_TIMEOUT") or DEFAULT_NOTIFICATION_READY_TIMEOUT
+    )
 
 
 # Уровень JSON-журнала сервиса (практика 12): DEBUG, INFO, WARNING, ERROR.
