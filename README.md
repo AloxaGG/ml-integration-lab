@@ -33,6 +33,7 @@
 | 11 | отдельный HTTP-сервис уведомлений ([ml-notification-service](https://github.com/AloxaGG/ml-notification-service)), клиент с timeout, ошибка 502 | [Уведомления](#уведомления) | [#13](https://github.com/AloxaGG/ml-integration-lab/pull/13) |
 | 12 | JSON-журнал, `X-Request-ID` между сервисами, `GET /metrics` | [Наблюдаемость](#наблюдаемость-журналы-и-метрики) | [#14](https://github.com/AloxaGG/ml-integration-lab/pull/14) |
 | 13 | `GET /ready`, учебный отказ хранилища, диагностика по health, журналам и метрикам | [Контроль состояния](#контроль-состояния-health-и-readiness) | [#15](https://github.com/AloxaGG/ml-integration-lab/pull/15) |
+| 14 | Ansible-playbook: сеть, том и два контейнера `ri-*-p14` из управляющего контейнера | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#16](https://github.com/AloxaGG/ml-integration-lab/pull/16) |
 
 ## Быстрый старт
 
@@ -639,6 +640,59 @@ curl -X POST http://127.0.0.1:8020/predict -H "X-Request-ID: fail-1" ...   # 502
 Повтор запроса не помогает: причина — состояние хранилища, а не случайный
 сбой сети. Нужно восстановить хранилище (вернуть режим `normal`), после чего
 тот же запрос проходит.
+
+## Развёртывание с Ansible
+
+Каталог [`deploy/ansible`](deploy/ansible) описывает желаемое состояние учебной
+среды в Docker: сеть, именованный том и два контейнера. Ansible не ставится в
+Windows — он работает во временном контейнере `ansible-lab:7`, которому
+передаётся сокет Docker хоста.
+
+```text
+PowerShell → docker run ansible-lab:7 → /var/run/docker.sock → Docker API
+           → сеть ri-p14 → ri-notify-p14 (том ri-notify-data-p14 → /app/var)
+                         → ri-predict-p14 (NOTIFICATION_URL=http://ri-notify-p14:8001)
+```
+
+| Файл | Назначение |
+| --- | --- |
+| `deploy/ansible/Dockerfile` | образ управляющего контейнера: ansible-core 2.20.11, requests, community.docker |
+| `deploy/ansible/inventory.ini` | единственный узел `localhost` с `ansible_connection=local` |
+| `deploy/ansible/site.yml` | сеть, том и контейнеры; имена с суффиксом `p14`, порты 18180/18181 |
+
+Порты 18180 (предсказания) и 18181 (уведомления) выбраны вместо 18080/18081,
+потому что 18080 на учебном компьютере занят. В том подключается `/app/var` —
+`DATA_DIR` сервиса уведомлений, где лежат и `messages/`, и `processed_ids.json`.
+
+```powershell
+docker build -t ri-predict:p14 .
+docker build -t ri-notify:p14 ../ml-notification-service
+docker build -t ansible-lab:7 deploy/ansible
+
+docker run --rm -v "${PWD}:/work" -v /var/run/docker.sock:/var/run/docker.sock -w /work/deploy/ansible ansible-lab:7 ansible-playbook -i inventory.ini site.yml --syntax-check
+docker run --rm -v "${PWD}:/work" -v /var/run/docker.sock:/var/run/docker.sock -w /work/deploy/ansible ansible-lab:7 ansible-playbook -i inventory.ini site.yml
+# повторный запуск: PLAY RECAP ... changed=0 failed=0
+
+curl http://localhost:18180/ready
+curl http://localhost:18181/ready
+```
+
+В Git Bash перед этими командами нужен `export MSYS_NO_PATHCONV=1`, иначе
+пути `/work` и `/var/run/docker.sock` будут переписаны в пути Windows.
+
+Повторный запуск ничего не меняет: модули community.docker сравнивают
+описанное состояние с фактическим, а в playbook нет `recreate`/`restart`.
+`appends: true` у сети не отключает уже подключённые контейнеры. Корректность
+playbook (имена, порты, путь тома, отсутствие принудительного пересоздания)
+проверяет `tests/test_deploy_ansible.py`, синтаксис — задание CI.
+
+Удаление учебной среды:
+
+```bash
+docker rm -f ri-predict-p14 ri-notify-p14
+docker network rm ri-p14
+docker volume rm ri-notify-data-p14   # удаляет сохранённые уведомления
+```
 
 ## Тестирование
 
