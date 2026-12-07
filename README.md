@@ -29,6 +29,7 @@
 | 8 | workflow доставки в режиме dry run и откат | [Доставка (dry run)](#доставка-dry-run) | [#7](https://github.com/AloxaGG/ml-integration-lab/pull/7) |
 | 9 | автоматическая публикация Swagger UI | [Документация API](#документация-api-опубликованная) | [#8](https://github.com/AloxaGG/ml-integration-lab/pull/8) |
 | Предзачётная | профиль признаков `GET /features`, ранняя валидация, страница на `GET /` | [Профиль признаков](#профиль-признаков-и-ранняя-валидация), [Клиентская страница](#клиентская-страница) | [#11](https://github.com/AloxaGG/ml-integration-lab/pull/11) |
+| 10 | модуль уведомлений: файл в `var/notifications/` после успешного предсказания | [Уведомления](#уведомления-модуль-приложения) | [#12](https://github.com/AloxaGG/ml-integration-lab/pull/12) |
 
 ## Быстрый старт
 
@@ -38,7 +39,7 @@ cd ml-integration-lab
 python -m venv .venv && .venv/Scripts/Activate.ps1   # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-pytest                                   # 31 passed
+pytest                                   # 66 passed
 python src/train.py                      # обучение модели -> models/model.pkl
 python -m uvicorn app.api:app --reload   # сервис на http://127.0.0.1:8000
 ```
@@ -116,7 +117,13 @@ ml-integration-lab/
 ├── app/
 │   ├── __init__.py                    # пакет HTTP-слоя
 │   ├── api.py                         # FastAPI-приложение: /, /health, /features, /predict
-│   └── schemas.py                     # Pydantic-схемы запроса и ответа
+│   ├── schemas.py                     # Pydantic-схемы запроса и ответа
+│   ├── prediction/
+│   │   └── service.py                 # прикладная логика: модель, затем уведомление
+│   └── notifications/
+│       └── service.py                 # модуль уведомлений: один файл на уведомление
+├── var/
+│   └── notifications/                 # файлы уведомлений (в Git не хранятся)
 ├── src/
 │   ├── __init__.py                    # пакет прикладного слоя
 │   ├── config.py                      # пути и параметры проекта
@@ -130,6 +137,7 @@ ml-integration-lab/
     ├── test_feature_profile.py        # модульные тесты профиля и валидации
     ├── test_model_service.py          # модульные тесты прикладного слоя
     ├── test_api.py                    # тесты HTTP-маршрутов и валидации
+    ├── test_notifications.py          # модуль уведомлений и вызов после /predict
     └── test_predict.py                # smoke-тесты CLI-сценария
 ```
 
@@ -289,8 +297,11 @@ curl -X POST http://127.0.0.1:8000/predict   -H "Content-Type: application/json"
 ```
 
 ```json
-{"class_id":0,"class_name":"setosa"}
+{"class_id":0,"class_name":"setosa","notification_id":"3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7"}
 ```
+
+`notification_id` — идентификатор уведомления о результате, см. раздел
+[«Уведомления»](#уведомления-модуль-приложения).
 
 Запрос проходит две проверки. Сначала Pydantic проверяет схему: все четыре
 поля обязательны и должны быть числами больше нуля. Затем значения сверяются с
@@ -308,7 +319,8 @@ curl -X POST http://127.0.0.1:8000/predict   -H "Content-Type: application/json"
 
 | Код ответа | Когда возникает |
 | --- | --- |
-| 200 | запрос корректен, предсказание выполнено |
+| 200 | запрос корректен, предсказание выполнено, уведомление сохранено |
+| 500 | предсказание выполнено, но файл уведомления записать не удалось |
 | 422 | ошибка схемы (нет поля, неверный тип, значение ≤ 0) или значение вне профиля признаков |
 | 503 | артефакт модели недоступен, нужно выполнить `python src/train.py` |
 
@@ -439,6 +451,51 @@ python -m uvicorn app.api:app --reload
 Серверная проверка обязательна, клиентская — только дополнение к ней. Браузер
 улучшает интерфейс, но решение о допустимости данных принимает сервис.
 
+## Уведомления (модуль приложения)
+
+После успешного `POST /predict` сервис создаёт уведомление о результате.
+Внешняя доставка (почта, push, SMS) не выполняется: уведомление — это
+отдельный текстовый файл в каталоге уведомлений.
+
+Слои разделены так:
+
+| Файл | Ответственность |
+| --- | --- |
+| [`app/api.py`](app/api.py) | HTTP: проверка запроса, коды ответа; вызывает прикладную логику |
+| [`app/prediction/service.py`](app/prediction/service.py) | сценарий: предсказание → текст сообщения → уведомление |
+| [`app/notifications/service.py`](app/notifications/service.py) | запись файла; не знает про HTTP, модель и предсказания |
+| [`src/config.py`](src/config.py) | `notifications_dir()` — каталог из `NOTIFICATIONS_DIR` или `var/notifications/` |
+
+Контракт модуля:
+
+- **вход** — идентификатор уведомления, текст и необязательный получатель;
+- **результат** — `NotificationResult(notification_id, filename, path, created)`;
+- **файл** — `<notification_id>.txt` в UTF-8: строки `id:`, `created_at:`,
+  при наличии `recipient:`, пустая строка и текст сообщения;
+- **защита каталога** — идентификатор проверяется по шаблону
+  `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, поэтому `..`, `/`, `\` и `:` в имя
+  файла не попадут; текст сообщения в имени файла не участвует; существующий
+  файл не перезаписывается (открытие в режиме `x`).
+
+Пример файла `var/notifications/3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7.txt`:
+
+```text
+id: 3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7
+created_at: 2026-12-07T17:05:12+00:00
+
+Предсказание готово: класс 0 (setosa).
+Признаки: sepal_length=5.1, sepal_width=3.5, petal_length=1.4, petal_width=0.2.
+```
+
+Каталог задаётся конфигурацией, а не константой в endpoint:
+
+```bash
+NOTIFICATIONS_DIR=/tmp/notes python -m uvicorn app.api:app
+```
+
+Уведомление создаётся **только после успешного предсказания**: запрос,
+отклонённый проверкой (422), или запрос без модели (503) файла не создают.
+
 ## Тестирование
 
 ```bash
@@ -448,7 +505,7 @@ pytest
 Ожидаемый результат:
 
 ```text
-48 passed
+66 passed
 ```
 
 Проверки разделены по уровням — так понятно, на каком слое возникла ошибка:
@@ -462,6 +519,7 @@ pytest
 | Негативный | `tests/test_api.py` | некорректный JSON (нет поля, неверный тип, значение ≤ 0, пустое тело) → **422**; сервис остаётся живым |
 | Интеграционный | `tests/test_model_service.py`, `tests/test_api.py` | сервис предсказывает тем же артефактом, что сохранён на диске; при отсутствии артефакта `/health` возвращает `model_ready=false`, а `/predict` — **503** |
 | Профиль и страница | `tests/test_api.py` | `GET /features` отдаёт профиль всех признаков; объект на границе принимается; значение вне диапазона → 422 с именем признака, значением и границами; отклонённый запрос не доходит до модели; `GET /` отдаёт HTML |
+| Уведомления | `tests/test_notifications.py` | файл с идентификатором, временем и текстом; отказ для небезопасного ID; запрет перезаписи; `POST /predict` создаёт ровно один файл в настроенном каталоге; при 422 и 503 файлов нет |
 | Контракт | `tests/test_api.py` | `/openapi.json` содержит маршруты и поля `PredictRequest`; `/docs` открывается |
 
 `TestClient` поднимает приложение внутри процесса pytest, поэтому отдельный
@@ -782,6 +840,7 @@ python scripts/export_openapi.py --output site/api/openapi.json
 | `PROJECT_ROOT` | каталог репозитория | база для всех путей |
 | `MODEL_PATH` | `models/model.pkl` | артефакт модели (переопределяется переменной окружения `MODEL_PATH`) |
 | `SAMPLE_PATH` | `data_sample/sample.csv` | входные данные по умолчанию |
+| `DEFAULT_NOTIFICATIONS_DIR` | `var/notifications` | каталог файлов уведомлений (переопределяется `NOTIFICATIONS_DIR`) |
 | `FEATURE_COLUMNS` | 4 столбца Iris | интерфейс входных данных |
 | `OUTPUT_FORMATS` | `("text", "json")` | допустимые форматы вывода `predict.py` |
 | `DEFAULT_OUTPUT_FORMAT` | `"text"` | формат вывода по умолчанию |

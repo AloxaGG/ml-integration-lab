@@ -7,7 +7,8 @@
     GET  /         — клиентская страница из static/index.html;
     GET  /health   — состояние сервиса и готовность модели;
     GET  /features — профиль признаков: допустимые диапазоны и средние значения;
-    POST /predict  — проверка объекта по профилю и предсказание класса Iris;
+    POST /predict  — проверка объекта по профилю, предсказание класса Iris
+                     и создание уведомления о результате;
     GET  /docs, /openapi.json — документация, которую FastAPI строит по схемам.
 """
 
@@ -26,6 +27,8 @@ from app.schemas import (
     PredictResponse,
     ValidationErrorResponse,
 )
+from app.notifications import NotificationError
+from app.prediction.service import predict_and_notify
 from src.config import PROJECT_ROOT
 from src.feature_profile import (
     describe_violations,
@@ -47,6 +50,10 @@ DESCRIPTION = """
 Перед предсказанием значения признаков проверяются по профилю обучающего
 набора (`GET /features`): объект за пределами известных диапазонов
 отклоняется с кодом 422 и не доходит до модели.
+
+После успешного предсказания создаётся уведомление — текстовый файл в каталоге
+`NOTIFICATIONS_DIR` (по умолчанию `var/notifications/`). Его идентификатор
+возвращается в поле `notification_id`.
 """
 
 
@@ -90,7 +97,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         field = ".".join(str(part) for part in error["loc"][1:]) or "тело запроса"
         messages.append(f"{field}: {error['msg']}")
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={
             "detail": "Некорректный запрос: " + "; ".join(messages),
             "errors": jsonable_errors(errors),
@@ -161,6 +168,7 @@ def features() -> dict:
             "model": ValidationErrorResponse,
             "description": "Значение вне допустимого диапазона или неверный запрос",
         },
+        500: {"model": ErrorResponse, "description": "Не удалось сохранить уведомление"},
         503: {"model": ErrorResponse, "description": "Модель недоступна"},
     },
 )
@@ -173,14 +181,19 @@ def predict(request: PredictRequest):
     violations = validate_feature_ranges(request.model_dump())
     if violations:
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={"detail": describe_violations(violations), "errors": violations},
         )
 
     try:
-        result = service.predict_one(request.to_features())
+        result = predict_and_notify(request.model_dump())
     except ModelNotReady as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
+        ) from error
+    except (NotificationError, OSError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="предсказание выполнено, но уведомление сохранить не удалось",
         ) from error
     return PredictResponse(**result)

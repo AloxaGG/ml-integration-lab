@@ -28,7 +28,7 @@ def test_predict_returns_prediction(client):
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"class_id", "class_name"}
+    assert set(body) == {"class_id", "class_name", "notification_id"}
     assert isinstance(body["class_id"], int)
     assert body["class_id"] in (0, 1, 2)
     assert body["class_name"] == "setosa"

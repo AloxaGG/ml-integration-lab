@@ -40,14 +40,25 @@ class PredictRequest(BaseModel):
 
 
 class PredictResponse(BaseModel):
-    """Результат предсказания: номер класса и его человекочитаемое имя."""
+    """Результат предсказания: класс, его имя и идентификатор уведомления."""
 
     model_config = ConfigDict(
-        json_schema_extra={"examples": [{"class_id": 0, "class_name": "setosa"}]}
+        json_schema_extra={
+            "examples": [
+                {
+                    "class_id": 0,
+                    "class_name": "setosa",
+                    "notification_id": "3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7",
+                }
+            ]
+        }
     )
 
     class_id: int = Field(description="номер класса Iris: 0, 1 или 2")
     class_name: str = Field(description="имя класса: setosa, versicolor, virginica")
+    notification_id: str = Field(
+        description="идентификатор созданного уведомления о результате"
+    )
 
 
 class FeatureLimits(BaseModel):
