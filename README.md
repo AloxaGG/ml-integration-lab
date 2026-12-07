@@ -29,7 +29,8 @@
 | 8 | workflow доставки в режиме dry run и откат | [Доставка (dry run)](#доставка-dry-run) | [#7](https://github.com/AloxaGG/ml-integration-lab/pull/7) |
 | 9 | автоматическая публикация Swagger UI | [Документация API](#документация-api-опубликованная) | [#8](https://github.com/AloxaGG/ml-integration-lab/pull/8) |
 | Предзачётная | профиль признаков `GET /features`, ранняя валидация, страница на `GET /` | [Профиль признаков](#профиль-признаков-и-ранняя-валидация), [Клиентская страница](#клиентская-страница) | [#11](https://github.com/AloxaGG/ml-integration-lab/pull/11) |
-| 10 | модуль уведомлений: файл в `var/notifications/` после успешного предсказания | [Уведомления](#уведомления-модуль-приложения) | [#12](https://github.com/AloxaGG/ml-integration-lab/pull/12) |
+| 10 | модуль уведомлений: файл в `var/notifications/` после успешного предсказания | [Уведомления](#уведомления) | [#12](https://github.com/AloxaGG/ml-integration-lab/pull/12) |
+| 11 | отдельный HTTP-сервис уведомлений ([ml-notification-service](https://github.com/AloxaGG/ml-notification-service)), клиент с timeout, ошибка 502 | [Уведомления](#уведомления) | [#13](https://github.com/AloxaGG/ml-integration-lab/pull/13) |
 
 ## Быстрый старт
 
@@ -39,7 +40,7 @@ cd ml-integration-lab
 python -m venv .venv && .venv/Scripts/Activate.ps1   # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-pytest                                   # 66 passed
+pytest                                   # 62 passed
 python src/train.py                      # обучение модели -> models/model.pkl
 python -m uvicorn app.api:app --reload   # сервис на http://127.0.0.1:8000
 ```
@@ -92,7 +93,7 @@ ml-integration-lab/
 ├── .dockerignore                      # что не попадает в контекст сборки образа
 ├── Dockerfile                         # образ API-сервиса
 ├── pytest.ini                         # конфигурация тестов
-├── compose.yaml                       # интеграционный стенд: api + client
+├── compose.yaml                       # интеграционный стенд: notify + api + client
 ├── docs/                              # исходники сайта документации
 │   ├── index.html                     # стартовая страница
 │   └── api/                           # Swagger UI и его локальные файлы
@@ -118,12 +119,9 @@ ml-integration-lab/
 │   ├── __init__.py                    # пакет HTTP-слоя
 │   ├── api.py                         # FastAPI-приложение: /, /health, /features, /predict
 │   ├── schemas.py                     # Pydantic-схемы запроса и ответа
-│   ├── prediction/
-│   │   └── service.py                 # прикладная логика: модель, затем уведомление
-│   └── notifications/
-│       └── service.py                 # модуль уведомлений: один файл на уведомление
-├── var/
-│   └── notifications/                 # файлы уведомлений (в Git не хранятся)
+│   ├── notification_client.py         # HTTP-клиент сервиса уведомлений
+│   └── prediction/
+│       └── service.py                 # прикладная логика: модель, затем уведомление
 ├── src/
 │   ├── __init__.py                    # пакет прикладного слоя
 │   ├── config.py                      # пути и параметры проекта
@@ -137,7 +135,7 @@ ml-integration-lab/
     ├── test_feature_profile.py        # модульные тесты профиля и валидации
     ├── test_model_service.py          # модульные тесты прикладного слоя
     ├── test_api.py                    # тесты HTTP-маршрутов и валидации
-    ├── test_notifications.py          # модуль уведомлений и вызов после /predict
+    ├── test_notification_client.py    # HTTP-клиент уведомлений и ошибки интеграции
     └── test_predict.py                # smoke-тесты CLI-сценария
 ```
 
@@ -297,11 +295,12 @@ curl -X POST http://127.0.0.1:8000/predict   -H "Content-Type: application/json"
 ```
 
 ```json
-{"class_id":0,"class_name":"setosa","notification_id":"3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7"}
+{"class_id":0,"class_name":"setosa","notification_id":"d290f1ee-6c54-4b01-90e6-d701748f0851","notification_status":"created"}
 ```
 
-`notification_id` — идентификатор уведомления о результате, см. раздел
-[«Уведомления»](#уведомления-модуль-приложения).
+`notification_id` — `message_id` уведомления, отправленного сервису
+уведомлений, `notification_status` — его ответ; см. раздел
+[«Уведомления»](#уведомления).
 
 Запрос проходит две проверки. Сначала Pydantic проверяет схему: все четыре
 поля обязательны и должны быть числами больше нуля. Затем значения сверяются с
@@ -319,8 +318,8 @@ curl -X POST http://127.0.0.1:8000/predict   -H "Content-Type: application/json"
 
 | Код ответа | Когда возникает |
 | --- | --- |
-| 200 | запрос корректен, предсказание выполнено, уведомление сохранено |
-| 500 | предсказание выполнено, но файл уведомления записать не удалось |
+| 200 | запрос корректен, предсказание выполнено, уведомление принято сервисом уведомлений |
+| 502 | сервис уведомлений недоступен или отклонил сообщение (интеграционная ошибка) |
 | 422 | ошибка схемы (нет поля, неверный тип, значение ≤ 0) или значение вне профиля признаков |
 | 503 | артефакт модели недоступен, нужно выполнить `python src/train.py` |
 
@@ -451,50 +450,84 @@ python -m uvicorn app.api:app --reload
 Серверная проверка обязательна, клиентская — только дополнение к ней. Браузер
 улучшает интерфейс, но решение о допустимости данных принимает сервис.
 
-## Уведомления (модуль приложения)
+## Уведомления
 
-После успешного `POST /predict` сервис создаёт уведомление о результате.
-Внешняя доставка (почта, push, SMS) не выполняется: уведомление — это
-отдельный текстовый файл в каталоге уведомлений.
+После успешного `POST /predict` сервис отправляет уведомление о результате.
+Внешняя доставка (почта, push, SMS) не выполняется: уведомление сохраняется
+как отдельный текстовый файл.
 
-Слои разделены так:
+- **Практика 10** — уведомления были модулем внутри приложения
+  (`app/notifications/service.py`, файлы в `var/notifications/`).
+- **Практика 11** — модуль вынесен в отдельный HTTP-сервис со своим
+  репозиторием: **<https://github.com/AloxaGG/ml-notification-service>**.
+  Сервис предсказаний обращается к нему только по HTTP.
+
+### Схема
+
+```text
+клиент ──POST /predict──▶ сервис предсказаний ──POST /notifications──▶ сервис уведомлений
+                          (этот репозиторий,      (timeout NOTIFICATION_TIMEOUT)  (ml-notification-service,
+                           порт 8020 локально)                                    порт 8021 локально)
+                                                                                  var/messages/<id>.txt
+                                                                                  var/processed_ids.json
+```
 
 | Файл | Ответственность |
 | --- | --- |
-| [`app/api.py`](app/api.py) | HTTP: проверка запроса, коды ответа; вызывает прикладную логику |
-| [`app/prediction/service.py`](app/prediction/service.py) | сценарий: предсказание → текст сообщения → уведомление |
-| [`app/notifications/service.py`](app/notifications/service.py) | запись файла; не знает про HTTP, модель и предсказания |
-| [`src/config.py`](src/config.py) | `notifications_dir()` — каталог из `NOTIFICATIONS_DIR` или `var/notifications/` |
+| [`app/api.py`](app/api.py) | HTTP: проверка запроса, коды ответа; 502 при сбое интеграции |
+| [`app/prediction/service.py`](app/prediction/service.py) | сценарий: предсказание → текст сообщения → отправка с новым UUID4 `message_id` |
+| [`app/notification_client.py`](app/notification_client.py) | HTTP-клиент `POST /notifications` с явным timeout и кодами причин отказа |
+| [`src/config.py`](src/config.py) | `NOTIFICATION_URL` (по умолчанию `http://127.0.0.1:8021`) и `NOTIFICATION_TIMEOUT` (2 с) |
 
-Контракт модуля:
+### Контракт сервиса уведомлений
 
-- **вход** — идентификатор уведомления, текст и необязательный получатель;
-- **результат** — `NotificationResult(notification_id, filename, path, created)`;
-- **файл** — `<notification_id>.txt` в UTF-8: строки `id:`, `created_at:`,
-  при наличии `recipient:`, пустая строка и текст сообщения;
-- **защита каталога** — идентификатор проверяется по шаблону
-  `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, поэтому `..`, `/`, `\` и `:` в имя
-  файла не попадут; текст сообщения в имени файла не участвует; существующий
-  файл не перезаписывается (открытие в режиме `x`).
+```http
+POST /notifications
+Content-Type: application/json
 
-Пример файла `var/notifications/3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7.txt`:
-
-```text
-id: 3f2a9c1e8b7d4e6fa0c1d2e3f4a5b6c7
-created_at: 2026-12-07T17:05:12+00:00
-
-Предсказание готово: класс 0 (setosa).
-Признаки: sepal_length=5.1, sepal_width=3.5, petal_length=1.4, petal_width=0.2.
+{"message_id": "d290f1ee-6c54-4b01-90e6-d701748f0851", "text": "Предсказание готово"}
 ```
 
-Каталог задаётся конфигурацией, а не константой в endpoint:
+| Ситуация | Ответ | Файлы |
+| --- | --- | --- |
+| первый запрос | 201, `status=created`, имя файла | создаётся один файл |
+| повтор того же запроса | 200, `status=duplicate`, имя исходного файла | новый файл не создаётся |
+| тот же `message_id`, другой текст | 409 Conflict | новый файл не создаётся |
+| `message_id` не UUID | 422 | файлов нет |
+
+### Ошибки интеграции
+
+Сбой сервиса уведомлений — не ошибка входных данных, поэтому `/predict`
+отвечает **502 Bad Gateway** (а не 422) с машиночитаемой причиной:
+
+```json
+{"detail":"Интеграционная ошибка: сервис уведомлений недоступен","error_type":"integration","reason":"notification_service_unavailable"}
+```
+
+| `reason` | Когда |
+| --- | --- |
+| `notification_service_unavailable` | соединение не установлено (сервис не запущен) |
+| `notification_timeout` | соединение есть, но ответа нет за `NOTIFICATION_TIMEOUT` |
+| `notification_conflict` | сервис уведомлений ответил 409 |
+| `notification_service_error` | другой неуспешный ответ |
+
+### Локальный запуск двух процессов
 
 ```bash
-NOTIFICATIONS_DIR=/tmp/notes python -m uvicorn app.api:app
+# терминал 1 — сервис уведомлений (репозиторий ml-notification-service)
+python -m uvicorn app.main:app --port 8021
+
+# терминал 2 — сервис предсказаний (этот репозиторий)
+python -m uvicorn app.api:app --port 8020
+
+curl -X POST http://127.0.0.1:8020/predict -H "Content-Type: application/json" \
+  -d '{"sepal_length":5.1,"sepal_width":3.5,"petal_length":1.4,"petal_width":0.2}'
+# {"class_id":0,"class_name":"setosa","notification_id":"...","notification_status":"created"}
 ```
 
-Уведомление создаётся **только после успешного предсказания**: запрос,
-отклонённый проверкой (422), или запрос без модели (503) файла не создают.
+В Compose-стенде сервис уведомлений собирается из соседнего каталога
+`../ml-notification-service` (переменная `NOTIFY_SERVICE_DIR`), а адрес
+задаётся как `http://notify:8001`.
 
 ## Тестирование
 
@@ -505,7 +538,7 @@ pytest
 Ожидаемый результат:
 
 ```text
-66 passed
+62 passed
 ```
 
 Проверки разделены по уровням — так понятно, на каком слое возникла ошибка:
@@ -519,7 +552,7 @@ pytest
 | Негативный | `tests/test_api.py` | некорректный JSON (нет поля, неверный тип, значение ≤ 0, пустое тело) → **422**; сервис остаётся живым |
 | Интеграционный | `tests/test_model_service.py`, `tests/test_api.py` | сервис предсказывает тем же артефактом, что сохранён на диске; при отсутствии артефакта `/health` возвращает `model_ready=false`, а `/predict` — **503** |
 | Профиль и страница | `tests/test_api.py` | `GET /features` отдаёт профиль всех признаков; объект на границе принимается; значение вне диапазона → 422 с именем признака, значением и границами; отклонённый запрос не доходит до модели; `GET /` отдаёт HTML |
-| Уведомления | `tests/test_notifications.py` | файл с идентификатором, временем и текстом; отказ для небезопасного ID; запрет перезаписи; `POST /predict` создаёт ровно один файл в настроенном каталоге; при 422 и 503 файлов нет |
+| Интеграция с уведомлениями | `tests/test_notification_client.py` | контракт `POST /notifications`, явный timeout; отказ соединения (в т.ч. реальный закрытый порт), timeout, 409 и 5xx → коды причин; `/predict` отвечает 502 с `error_type=integration`; при 422 и 503 сервис уведомлений не вызывается |
 | Контракт | `tests/test_api.py` | `/openapi.json` содержит маршруты и поля `PredictRequest`; `/docs` открывается |
 
 `TestClient` поднимает приложение внутри процесса pytest, поэтому отдельный
@@ -531,7 +564,10 @@ pytest
   модули первой практики без установки проекта;
 - `tests/conftest.py` — фикстуры: `trained_model_path` обучает модель один раз
   за сессию во временный каталог, `client` подменяет артефакт в сервисе и
-  отдаёт `TestClient`, `client_without_model` моделирует отсутствие модели.
+  отдаёт `TestClient`, `client_without_model` моделирует отсутствие модели,
+  `notification_service` (autouse) подменяет сервис уведомлений фейком на
+  `httpx.MockTransport`: настоящий HTTP-клиент выполняет запрос целиком, но
+  без сети и второго процесса; режимы `down`/`timeout`/`error` моделируют отказы.
 
 Тесты не зависят от наличия `models/model.pkl` в репозитории и не изменяют его.
 
@@ -609,6 +645,11 @@ docker rm ml-api-p5
 Стенд поднимает два сервиса: `api` — тот же образ, что в практике 5, и `client` —
 отдельный компонент, который делает один запрос `POST /predict` и сохраняет ответ
 в `results/prediction.json`.
+
+С практики 11 в стенд добавлен третий сервис — `notify`, сервис уведомлений из
+отдельного репозитория (собирается из `../ml-notification-service`). `api`
+стартует после того, как `notify` стал healthy, и обращается к нему по
+`http://notify:8001`; состояние уведомлений хранится в томе `notify_data`.
 
 ```text
 Командная строка хоста
@@ -840,7 +881,8 @@ python scripts/export_openapi.py --output site/api/openapi.json
 | `PROJECT_ROOT` | каталог репозитория | база для всех путей |
 | `MODEL_PATH` | `models/model.pkl` | артефакт модели (переопределяется переменной окружения `MODEL_PATH`) |
 | `SAMPLE_PATH` | `data_sample/sample.csv` | входные данные по умолчанию |
-| `DEFAULT_NOTIFICATIONS_DIR` | `var/notifications` | каталог файлов уведомлений (переопределяется `NOTIFICATIONS_DIR`) |
+| `DEFAULT_NOTIFICATION_URL` | `http://127.0.0.1:8021` | адрес сервиса уведомлений (переопределяется `NOTIFICATION_URL`) |
+| `DEFAULT_NOTIFICATION_TIMEOUT` | `2.0` | timeout вызова сервиса уведомлений, с (`NOTIFICATION_TIMEOUT`) |
 | `FEATURE_COLUMNS` | 4 столбца Iris | интерфейс входных данных |
 | `OUTPUT_FORMATS` | `("text", "json")` | допустимые форматы вывода `predict.py` |
 | `DEFAULT_OUTPUT_FORMAT` | `"text"` | формат вывода по умолчанию |
