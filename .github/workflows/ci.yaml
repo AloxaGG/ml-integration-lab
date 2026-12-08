@@ -16,6 +16,7 @@ on:
       - requirements.txt
       - pytest.ini
       - deploy/**
+      - k8s/**
       - .github/workflows/ci.yaml
   pull_request:
   workflow_dispatch:
@@ -56,6 +57,22 @@ jobs:
       - name: Syntax check
         run: |
           docker run --rm -v "$PWD:/work" -w /work/deploy/ansible ansible-lab:7             ansible-playbook -i inventory.ini site.yml --syntax-check
+
+  k8s:
+    name: Проверка манифестов
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # kubectl есть на раннере; кластер не нужен — проверяется сборка набора
+      - name: Render kustomization
+        run: kubectl kustomize k8s | tee rendered.yaml
+
+      - name: Check objects
+        run: |
+          test "$(grep -c '^kind: Deployment' rendered.yaml)" = "2"
+          test "$(grep -c '^kind: Service' rendered.yaml)" = "2"
+          grep -q 'namespace: ri-p16' rendered.yaml
 
   build-image:
     name: Сборка образа

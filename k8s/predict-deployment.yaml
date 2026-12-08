@@ -1,0 +1,28 @@
+# Сервис предсказаний: обращается к уведомлениям по имени Service ri-notify.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ri-predict
+  labels:
+    app: ri-predict
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ri-predict
+  template:
+    metadata:
+      labels:
+        app: ri-predict       # совпадает с selector Service ri-predict
+    spec:
+      containers:
+        - name: predict
+          image: ri-predict:p16
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            # DNS-имя Service в том же namespace, порт Service
+            - name: NOTIFICATION_URL
+              value: http://ri-notify:8001

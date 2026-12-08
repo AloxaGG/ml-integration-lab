@@ -35,6 +35,7 @@
 | 13 | `GET /ready`, учебный отказ хранилища, диагностика по health, журналам и метрикам | [Контроль состояния](#контроль-состояния-health-и-readiness) | [#15](https://github.com/AloxaGG/ml-integration-lab/pull/15) |
 | 14 | Ansible-playbook: сеть, том и два контейнера `ri-*-p14` из управляющего контейнера | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#16](https://github.com/AloxaGG/ml-integration-lab/pull/16) |
 | 15 | роли `runtime`/`notify`/`predict`, `group_vars`, Jinja2-шаблон `notify.env` через `env_file`, среда `ri-*-p15` | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#17](https://github.com/AloxaGG/ml-integration-lab/pull/17) |
+| 16 | манифесты `k8s/`: Namespace `ri-p16`, Deployment и ClusterIP Service для двух сервисов, kind-кластер `ri-lab` | [Kubernetes](#kubernetes) | [#18](https://github.com/AloxaGG/ml-integration-lab/pull/18) |
 
 ## Быстрый старт
 
@@ -726,6 +727,56 @@ docker rm -f ri-predict-p15 ri-notify-p15 ri-predict-p14 ri-notify-p14
 docker network rm ri-p15 ri-p14
 docker volume rm ri-notify-data-p15 ri-notify-data-p14   # удаляет сохранённые уведомления
 ```
+
+## Kubernetes
+
+Каталог [`k8s/`](k8s) переносит оба сервиса в локальный кластер Kubernetes
+(kind, кластер `ri-lab`). Код сервиса уведомлений остаётся в своём
+репозитории, здесь только манифесты.
+
+```text
+Windows ─ kubectl port-forward 18280 ─▶ Service ri-predict:8000 ─▶ Pod ri-predict (ri-predict:p16)
+                                                │ NOTIFICATION_URL=http://ri-notify:8001
+Windows ─ kubectl port-forward 18281 ─▶ Service ri-notify:8001  ─▶ Pod ri-notify  (ri-notify:p16)
+                               namespace ri-p16, Service типа ClusterIP
+```
+
+| Файл | Объект |
+| --- | --- |
+| `k8s/namespace.yaml` | Namespace `ri-p16` |
+| `k8s/predict-deployment.yaml` | Deployment `ri-predict`: 1 реплика, `ri-predict:p16`, порт 8000, `NOTIFICATION_URL` |
+| `k8s/predict-service.yaml` | Service `ri-predict` (ClusterIP, 8000), selector `app: ri-predict` |
+| `k8s/notify-deployment.yaml` | Deployment `ri-notify`: 1 реплика, `ri-notify:p16`, порт 8001, пути внутри `/app/var` |
+| `k8s/notify-service.yaml` | Service `ri-notify` (ClusterIP, 8001), selector `app: ri-notify` |
+| `k8s/kustomization.yaml` | список ресурсов и namespace для `kubectl apply -k` |
+
+Образы локальные: тег `p16` (не `latest`) и `imagePullPolicy: IfNotPresent`,
+поэтому kubelet берёт их из узла kind, куда они загружены `kind load`.
+
+```bat
+kind create cluster --name ri-lab
+docker build -t ri-predict:p16 .
+docker build -t ri-notify:p16 ..\ml-notification-service
+kind load docker-image ri-predict:p16 ri-notify:p16 --name ri-lab
+
+kubectl kustomize k8s
+kubectl apply -k k8s
+kubectl rollout status deployment/ri-predict -n ri-p16
+kubectl rollout status deployment/ri-notify -n ri-p16
+kubectl get deployments,pods,services -n ri-p16
+
+REM два отдельных окна: 18080 на учебном компьютере занят, поэтому 18280/18281
+kubectl port-forward -n ri-p16 service/ri-predict 18280:8000
+kubectl port-forward -n ri-p16 service/ri-notify 18281:8001
+curl http://localhost:18280/ready
+kubectl exec -n ri-p16 deployment/ri-notify -- ls -1 /app/var/messages
+```
+
+Внутри кластера имя `ri-notify` разрешает DNS Kubernetes (Service в том же
+namespace), с Windows адреса ClusterIP недоступны — для проверки нужен
+`port-forward`. В практике 16 файлы уведомлений живут в файловой системе Pod и
+пропадают при его замене. Согласованность меток, портов, образов и адреса
+проверяет `tests/test_k8s_manifests.py`.
 
 ## Тестирование
 

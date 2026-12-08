@@ -1,0 +1,5 @@
+# Отдельное пространство имён учебной среды практик 16–17
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ri-p16
