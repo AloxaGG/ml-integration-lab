@@ -73,6 +73,8 @@ jobs:
           test "$(grep -c '^kind: Deployment' rendered.yaml)" = "2"
           test "$(grep -c '^kind: Service' rendered.yaml)" = "2"
           grep -q 'namespace: ri-p16' rendered.yaml
+          grep -q '^kind: ConfigMap' rendered.yaml
+          grep -q '^kind: PersistentVolumeClaim' rendered.yaml
 
   build-image:
     name: Сборка образа
