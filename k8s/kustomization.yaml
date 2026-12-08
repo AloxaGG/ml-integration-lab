@@ -3,6 +3,8 @@ kind: Kustomization
 namespace: ri-p16
 resources:
   - namespace.yaml
+  - configmap.yaml
+  - pvc.yaml
   - predict-deployment.yaml
   - predict-service.yaml
   - notify-deployment.yaml

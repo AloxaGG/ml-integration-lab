@@ -1,0 +1,9 @@
+# Настройки сервиса предсказаний (практика 17): адрес соседа и уровень журнала
+# меняются здесь, без правки Deployment. Имена — те, что читает src/config.py.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ri-predict-config
+data:
+  NOTIFICATION_URL: "http://ri-notify:8001"
+  LOG_LEVEL: "INFO"

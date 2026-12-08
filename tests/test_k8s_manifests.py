@@ -1,4 +1,4 @@
-"""Статическая проверка манифестов Kubernetes (практика 16).
+"""Статическая проверка манифестов Kubernetes (практики 16–17).
 
 Кластер в тестах не нужен: проверяется согласованность меток, портов,
 образов и адреса сервиса уведомлений с кодом и Dockerfile.
@@ -78,10 +78,55 @@ def test_internal_ports_match_dockerfile():
     assert "EXPOSE 8000" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
-def test_prediction_uses_notify_service_name(objects):
+def configmap(objects, name):
+    (obj,) = [o for o in objects.values() if o["kind"] == "ConfigMap" and o["metadata"]["name"] == name]
+    return obj
+
+
+def test_prediction_settings_come_from_configmap(objects):
     (container,) = deployment(objects, "ri-predict")["spec"]["template"]["spec"]["containers"]
+    # адрес соседа не записан прямо в Deployment
+    assert "NOTIFICATION_URL" not in env_of(container)
+    assert container["envFrom"] == [{"configMapRef": {"name": "ri-predict-config"}}]
+    data = configmap(objects, "ri-predict-config")["data"]
     notify_port = service(objects, "ri-notify")["spec"]["ports"][0]["port"]
-    assert env_of(container)["NOTIFICATION_URL"] == f"http://ri-notify:{notify_port}"
+    # имена совпадают с src/config.py
+    config_py = (ROOT / "src" / "config.py").read_text(encoding="utf-8")
+    for key in data:
+        assert f'"{key}"' in config_py
+    assert data["NOTIFICATION_URL"] == f"http://ri-notify:{notify_port}"
+    assert data["LOG_LEVEL"] == "INFO"
+
+
+def test_pvc_is_mounted_to_notification_data_dir(objects):
+    pvc = objects["pvc.yaml"]
+    assert pvc["kind"] == "PersistentVolumeClaim"
+    assert pvc["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert pvc["spec"]["resources"]["requests"]["storage"] == "1Gi"
+
+    dep = deployment(objects, "ri-notify")
+    pod = dep["spec"]["template"]["spec"]
+    (volume,) = pod["volumes"]
+    assert volume["persistentVolumeClaim"]["claimName"] == pvc["metadata"]["name"]
+    (container,) = pod["containers"]
+    (mount,) = container["volumeMounts"]
+    assert (mount["name"], mount["mountPath"]) == (volume["name"], "/app/var")
+    # файловый реестр — одна реплика; Recreate не запускает два Pod на одном томе
+    assert dep["spec"]["replicas"] == 1
+    assert dep["spec"]["strategy"]["type"] == "Recreate"
+
+
+@pytest.mark.parametrize("app", ["ri-predict", "ri-notify"])
+def test_probes_use_ready_and_health(objects, app):
+    (container,) = deployment(objects, app)["spec"]["template"]["spec"]["containers"]
+    port_names = {p["name"] for p in container["ports"]}
+    ready, live = container["readinessProbe"], container["livenessProbe"]
+    assert ready["httpGet"]["path"] == "/ready"
+    assert live["httpGet"]["path"] == "/health"
+    assert {ready["httpGet"]["port"], live["httpGet"]["port"]} <= port_names
+    # умеренные интервалы, liveness стартует не раньше readiness
+    assert 1 <= ready["periodSeconds"] <= 10 and 5 <= live["periodSeconds"] <= 30
+    assert live["initialDelaySeconds"] >= ready.get("initialDelaySeconds", 0)
 
 
 def test_notification_paths_stay_inside_data_dir(objects):
