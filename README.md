@@ -36,6 +36,7 @@
 | 14 | Ansible-playbook: сеть, том и два контейнера `ri-*-p14` из управляющего контейнера | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#16](https://github.com/AloxaGG/ml-integration-lab/pull/16) |
 | 15 | роли `runtime`/`notify`/`predict`, `group_vars`, Jinja2-шаблон `notify.env` через `env_file`, среда `ri-*-p15` | [Развёртывание с Ansible](#развёртывание-с-ansible) | [#17](https://github.com/AloxaGG/ml-integration-lab/pull/17) |
 | 16 | манифесты `k8s/`: Namespace `ri-p16`, Deployment и ClusterIP Service для двух сервисов, kind-кластер `ri-lab` | [Kubernetes](#kubernetes) | [#18](https://github.com/AloxaGG/ml-integration-lab/pull/18) |
+| 17 | ConfigMap `ri-predict-config` через `envFrom`, PVC `ri-notify-data` на `/app/var`, readiness `/ready` и liveness `/health` | [Kubernetes](#kubernetes) | [#19](https://github.com/AloxaGG/ml-integration-lab/pull/19) |
 
 ## Быстрый старт
 
@@ -744,9 +745,11 @@ Windows ─ kubectl port-forward 18281 ─▶ Service ri-notify:8001  ─▶ Pod
 | Файл | Объект |
 | --- | --- |
 | `k8s/namespace.yaml` | Namespace `ri-p16` |
-| `k8s/predict-deployment.yaml` | Deployment `ri-predict`: 1 реплика, `ri-predict:p16`, порт 8000, `NOTIFICATION_URL` |
+| `k8s/configmap.yaml` | ConfigMap `ri-predict-config`: `NOTIFICATION_URL=http://ri-notify:8001`, `LOG_LEVEL=INFO` |
+| `k8s/pvc.yaml` | PVC `ri-notify-data`: 1Gi, ReadWriteOnce (StorageClass по умолчанию) |
+| `k8s/predict-deployment.yaml` | Deployment `ri-predict`: 1 реплика, `ri-predict:p16`, порт 8000, `envFrom` ConfigMap, probes |
 | `k8s/predict-service.yaml` | Service `ri-predict` (ClusterIP, 8000), selector `app: ri-predict` |
-| `k8s/notify-deployment.yaml` | Deployment `ri-notify`: 1 реплика, `ri-notify:p16`, порт 8001, пути внутри `/app/var` |
+| `k8s/notify-deployment.yaml` | Deployment `ri-notify`: 1 реплика, `Recreate`, `ri-notify:p16`, порт 8001, PVC на `/app/var`, probes |
 | `k8s/notify-service.yaml` | Service `ri-notify` (ClusterIP, 8001), selector `app: ri-notify` |
 | `k8s/kustomization.yaml` | список ресурсов и namespace для `kubectl apply -k` |
 
@@ -774,8 +777,31 @@ kubectl exec -n ri-p16 deployment/ri-notify -- ls -1 /app/var/messages
 
 Внутри кластера имя `ri-notify` разрешает DNS Kubernetes (Service в том же
 namespace), с Windows адреса ClusterIP недоступны — для проверки нужен
-`port-forward`. В практике 16 файлы уведомлений живут в файловой системе Pod и
-пропадают при его замене. Согласованность меток, портов, образов и адреса
+`port-forward`. С практики 17 каталог `/app/var` сервиса уведомлений (и `messages/`, и
+`processed_ids.json`) — это PVC `ri-notify-data`, поэтому данные переживают
+замену Pod.
+
+| Проверка | Путь | Что означает отказ |
+| --- | --- | --- |
+| `readinessProbe` | `GET /ready` (период 5 с) | Pod исключается из Service, трафик не идёт; процесс не перезапускается |
+| `livenessProbe` | `GET /health` (задержка 5–10 с, период 10 с) | процесс завис — kubelet перезапускает контейнер |
+
+`/ready` предсказаний проверяет и соседа, поэтому, пока Pod уведомлений
+пересоздаётся, Pod предсказаний временно не готов, но не перезапускается.
+У уведомлений стратегия `Recreate` и одна реплика: файловый реестр не
+согласуется между репликами, а том RWO не должен использоваться двумя Pod сразу.
+
+```bat
+kubectl apply -k k8s
+kubectl get pvc,pods,deployments -n ri-p16
+kubectl exec -n ri-p16 deployment/ri-predict -- printenv NOTIFICATION_URL
+kubectl rollout restart deployment/ri-notify -n ri-p16
+kubectl rollout status deployment/ri-notify -n ri-p16
+kubectl get pods -n ri-p16 -l app=ri-notify
+REM повтор с прежним message_id → duplicate, файл один
+```
+
+ Согласованность меток, портов, образов и адреса
 проверяет `tests/test_k8s_manifests.py`.
 
 ## Тестирование

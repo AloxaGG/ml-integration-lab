@@ -1,4 +1,5 @@
-# Сервис предсказаний: обращается к уведомлениям по имени Service ri-notify.
+# Сервис предсказаний: настройки из ConfigMap ri-predict-config,
+# к уведомлениям обращается по имени Service ri-notify.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,7 +23,25 @@ spec:
           ports:
             - name: http
               containerPort: 8000
-          env:
-            # DNS-имя Service в том же namespace, порт Service
-            - name: NOTIFICATION_URL
-              value: http://ri-notify:8001
+          envFrom:
+            - configMapRef:
+                name: ri-predict-config   # NOTIFICATION_URL, LOG_LEVEL
+          # готовность: модель загружена и сервис уведомлений готов — иначе без трафика
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # работоспособность: процесс отвечает; соседа не проверяет, чтобы его
+          # отказ не приводил к бесполезным перезапускам
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3

@@ -1,0 +1,11 @@
+# Сохраняемое хранилище сервиса уведомлений: messages/ и processed_ids.json.
+# ReadWriteOnce и одна реплика: файловый реестр не согласуется между репликами.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ri-notify-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

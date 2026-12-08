@@ -1,5 +1,5 @@
 # Сервис уведомлений (код — в репозитории ml-notification-service).
-# Практика 16: файлы живут в файловой системе Pod и пропадают при его замене.
+# Практика 17: каталог /app/var — PVC ri-notify-data, данные переживают замену Pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +7,9 @@ metadata:
   labels:
     app: ri-notify
 spec:
-  replicas: 1
+  replicas: 1                 # файловый реестр processed_ids — только одна реплика
+  strategy:
+    type: Recreate            # старый Pod освобождает том до запуска нового
   selector:
     matchLabels:
       app: ri-notify
@@ -19,15 +21,38 @@ spec:
       containers:
         - name: notify
           image: ri-notify:p16
-          imagePullPolicy: IfNotPresent   # образ загружен в узел kind, реестра нет
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 8001
           env:
-            # прежние пути: оба внутри DATA_DIR=/app/var
+            # оба пути внутри /app/var, к которому подключён PVC
             - name: MESSAGE_DIR
               value: /app/var/messages
             - name: PROCESSED_IDS_PATH
               value: /app/var/processed_ids.json
             - name: LOG_LEVEL
               value: INFO
+          volumeMounts:
+            - name: messages
+              mountPath: /app/var
+          readinessProbe:
+            httpGet:
+              path: /ready          # каталоги доступны на запись, реестр читается
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+      volumes:
+        - name: messages
+          persistentVolumeClaim:
+            claimName: ri-notify-data
